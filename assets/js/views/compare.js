@@ -23,18 +23,36 @@ import {
 
 const MAX_MODELS = 6;
 
-// TTFT 与 Decode 各给「均值 + P95」两行，避免一个指标独占多行而另一个只有一行。
-const SUMMARY_METRICS = [
-  { key: 'avg_ttft_ms', label: 'TTFT 均值', unit: 'ms', better: 'lower' },
-  { key: 'p95_ttft_ms', label: 'TTFT P95', unit: 'ms', better: 'lower' },
-  { key: 'avg_output_speed_tps', label: 'Decode 均值', unit: 'tps', better: 'higher' },
-  { key: 'avg_tps', label: '聚合吞吐', unit: 'tps', better: 'higher' },
-  { key: 'success_rate', label: '成功率', unit: 'pct', better: 'higher' },
-  { key: 'requests', label: '请求数', unit: 'count' },
-  { key: 'tokens', label: 'Token 总量', unit: 'tokens' },
-  { key: 'duration_secs', label: '总耗时', unit: 'secs' },
-  { key: 'max_concurrency', label: '最大并发', unit: 'concurrency' },
-];
+/**
+ * 并排指标表的行，随「左轴口径」整体切换。
+ *
+ * 左轴选 TTFT 时，表格给 TTFT 的均值/P95；选 Prefill 时，整张表换成
+ * Prefill 的速度口径——否则图表和表格讲的是两件事，读者要在脑子里做换算。
+ */
+function summaryMetrics() {
+  const prefill = leftMetric() === 'prefill';
+  const head = prefill
+    ? [
+      { key: 'prefill_tps', label: 'Prefill 均值', unit: 'tps', better: 'higher' },
+      { key: 'prefill_tps_p95', label: 'Prefill（P95 延迟下界）', unit: 'tps', better: 'higher' },
+      { key: 'input_tokens', label: '输入 token / 请求', unit: 'count' },
+    ]
+    : [
+      { key: 'avg_ttft_ms', label: 'TTFT 均值', unit: 'ms', better: 'lower' },
+      { key: 'p95_ttft_ms', label: 'TTFT P95', unit: 'ms', better: 'lower' },
+    ];
+  return [
+    ...head,
+    { key: 'avg_output_speed_tps', label: 'Decode 均值', unit: 'tps', better: 'higher' },
+    { key: 'p95_output_speed_tps', label: 'Decode P95', unit: 'tps', better: 'higher' },
+    { key: 'avg_tps', label: '聚合吞吐', unit: 'tps', better: 'higher' },
+    { key: 'success_rate', label: '成功率', unit: 'pct', better: 'higher' },
+    { key: 'requests', label: '请求数', unit: 'count' },
+    { key: 'tokens', label: 'Token 总量', unit: 'tokens' },
+    { key: 'duration_secs', label: '总耗时', unit: 'secs' },
+    { key: 'max_concurrency', label: '最大并发', unit: 'concurrency' },
+  ];
+}
 
 /**
  * 雷达图表示「能力」而不是「指标」。
@@ -62,8 +80,13 @@ const CAPABILITIES = [
     label: 'Prefill',
     hint: '首 token 能力',
     formula: '100 − 40·log10(TTFT / 100ms)，夹取 0–100',
-    raw: (entry) => entry.summary.avg_ttft_ms,
-    rawText: (value) => (Number.isFinite(value) ? fmtMs(value) : '—'),
+    // 左轴口径决定这个能力的原始值展示：TTFT 模式看延迟，Prefill 模式看吞吐。
+    raw: (entry) => (leftMetric() === 'prefill'
+      ? metricValue(entry.summary, 'prefill_tps')
+      : entry.summary.avg_ttft_ms),
+    rawText: (value) => (Number.isFinite(value)
+      ? (leftMetric() === 'prefill' ? fmtTps(value) : fmtMs(value))
+      : '—'),
   },
   {
     key: 'decode',
@@ -202,6 +225,33 @@ function buildEntries(ctx) {
   }).filter(Boolean);
 }
 
+/**
+ * 读取 summary 里的指标，必要时由已有字段派生。
+ *
+ *  - prefill_tps：后端已算好（Σ输入token ÷ ΣTTFT）
+ *  - prefill_tps_p95：用 P95 延迟反推的**下界**——P95 是慢请求，
+ *    所以这是"最差那部分请求的预填充速度"，标注为下界而不是真分位数。
+ */
+/** 单条记录 / 单个档位的 Prefill 吞吐：输入 token ÷ TTFT。 */
+function prefillOf(record, ttftKey = 'avg_ttft_ms') {
+  const input = Number(record && record.input_tokens);
+  const ttft = Number(record && record[ttftKey]);
+  if (!(input > 0) || !(ttft > 0)) return null;
+  return input / (ttft / 1000);
+}
+
+function metricValue(summary, key) {
+  if (!summary) return null;
+  if (key === 'prefill_tps_p95') {
+    const input = Number(summary.input_tokens);
+    const p95 = Number(summary.p95_ttft_ms);
+    if (!(input > 0) || !(p95 > 0)) return null;
+    return input / (p95 / 1000);
+  }
+  const value = summary[key];
+  return Number.isFinite(value) ? value : null;
+}
+
 function formatMetric(unit, value) {
   if (!Number.isFinite(value)) return '—';
   switch (unit) {
@@ -218,7 +268,7 @@ function formatMetric(unit, value) {
 
 function bestValueFor(metric) {
   const values = entries
-    .map((entry) => entry.summary[metric.key])
+    .map((entry) => metricValue(entry.summary, metric.key))
     .filter((value) => Number.isFinite(value));
   if (!values.length) return null;
   return metric.better === 'lower' ? Math.min(...values) : Math.max(...values);
@@ -232,7 +282,7 @@ function summaryTable() {
       label: entry.model,
       sortable: false,
       render: (row) => {
-        const value = entry.summary[row.key];
+        const value = metricValue(entry.summary, row.key);
         const text = formatMetric(row.unit, value);
         const best = row.better ? bestValueFor(row) : null;
         const isBest = best !== null && Number.isFinite(value) && value === best;
@@ -246,7 +296,7 @@ function summaryTable() {
 
   return renderTable({
     columns,
-    rows: SUMMARY_METRICS,
+    rows: summaryMetrics(),
     ariaLabel: '所选模型汇总指标并排对比',
     emptyText: '暂无数据',
   });
@@ -273,13 +323,22 @@ function concurrencyTable() {
       render: (row) => {
         const record = entry.records.find((item) => item.concurrency === row.level);
         if (!record) return html`<span class="text-faint">—</span>`;
-        // 每个并发档位同时给出 TTFT 与 Decode：两行都带标签，
-        // 避免只显示首 token 延迟而让人以为这一档没有解码吞吐数据。
+        // 左轴口径决定这里的第一行：TTFT 模式给延迟（ms），
+        // Prefill 模式给预填充吞吐（t/s）。第二行固定是 Decode，
+        // 保证任何模式下两个核心指标都在。
+        const prefillMode = leftMetric() === 'prefill';
+        const prefillValue = prefillOf(record);
+        const head = prefillMode
+          ? html`<span class="metric-pair__row">
+              <span class="metric-pair__label">Prefill</span>
+              <span class="metric-pair__value">${prefillValue === null ? html`<span class="text-faint">—</span>` : tpsValue(prefillValue)}</span>
+            </span>`
+          : html`<span class="metric-pair__row">
+              <span class="metric-pair__label">TTFT</span>
+              <span class="metric-pair__value">${msValue(record.avg_ttft_ms)}</span>
+            </span>`;
         return html`<span class="metric-pair">
-          <span class="metric-pair__row">
-            <span class="metric-pair__label">TTFT</span>
-            <span class="metric-pair__value">${msValue(record.avg_ttft_ms)}</span>
-          </span>
+          ${head}
           <span class="metric-pair__row">
             <span class="metric-pair__label">Decode</span>
             <span class="metric-pair__value">${tpsValue(record.avg_output_speed_tps)}</span>
@@ -489,7 +548,9 @@ function resultsBody(ctx) {
       <div class="card__head">
         <div class="card__titles">
           <h2 class="card__title">各并发明细</h2>
-          <p class="card__sub">每个并发档位列出 TTFT（ms）、Decode 输出速度（t/s）与成功率</p>
+          <p class="card__sub">${leftMetric() === 'prefill'
+            ? '每个并发档位列出 Prefill 吞吐（t/s）、Decode 输出速度（t/s）与成功率'
+            : '每个并发档位列出 TTFT（ms）、Decode 输出速度（t/s）与成功率'}</p>
         </div>
       </div>
       <div class="card__body card__body--flush" data-compare-levels>${concurrencyTable()}</div>
