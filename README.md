@@ -119,7 +119,7 @@ All settings are environment variables (a YAML file is on the roadmap).
 | `DB_PATH` | `data/records.db` | SQLite file (auto-migrated on start) |
 | `CONCURRENCY_LEVELS` | `1,2,4,8,16,32,64` | Concurrency ladder |
 | `REQUESTS_PER_LEVEL` | `10` | Floor per level (`0` = ladder formula only) |
-| `TEST_RUNS` | `2` | Rounds per level, merged into one row (one round gives a single sample — too few to tell "parallel" from "not queued yet") |
+| `TEST_RUNS` | `1` | Rounds per level, merged into one row. One round already yields multiple waves (`requests_for_level ≥ concurrency`); raise it only when you need averaging across rounds |
 | `QUESTIONS_PER_RUN` | `20` | Random prompts per run from the built-in bank |
 | `MAX_TOKENS` | `512` | Output cap per request |
 | `MAX_PARALLEL_MODELS` | `8` | Models tested simultaneously (1–32) |

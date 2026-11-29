@@ -26,7 +26,6 @@ services:
       - INPUT_TOKENS=${INPUT_TOKENS:-0}
       # Output token budget (0 = use MAX_TOKENS)
       - OUTPUT_TOKENS=${OUTPUT_TOKENS:-0}
-      - TEST_RUNS=3
       - QUESTIONS_PER_RUN=20
       - MAX_TOKENS=512
       - REQUEST_TIMEOUT_SECS=1800

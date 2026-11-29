@@ -20,7 +20,7 @@ QuanHeng-Bench 是一个 Rust 编写的 LLM API 性能测试与可视化工具�
 7. 每个并发级别跑 `TEST_RUNS` 轮取平均值
 8. 每轮请求数 = `max(band(并发), REQUESTS_PER_LEVEL)`，
    band = 并发×3（≤4）/ 并发×2（≤16）/ 并发×1（>16），保证低并发也有足够样本算 P99；
-   每档至少 2 波（`TEST_RUNS=2` 天然满足），供饱和判定使用
+   每档请求数 ≥ 并发数，天然形成多波，供饱和判定使用
 9. **构造 prompt**：按 `INPUT_TOKENS` 目标长度填充或截断题目；`CACHE_BUST=1` 时在 prompt **头部**
    插入唯一 nonce（`# qh-<epoch>-<seq>`）——前缀 KV 缓存从头匹配，头部不同即全 prompt 不可复用。
    nonce 必须放头部，放尾部无效。
@@ -95,7 +95,7 @@ QuanHeng-Bench 是一个 Rust 编写的 LLM API 性能测试与可视化工具�
 | `CORS_ORIGINS` | (空) | 逗号分隔的允许来源；为空 = 仅同源（不再 `allow_origin(Any)`） |
 | `RUN_ON_START` | `true` | 启动时若当天无数据则自动跑一次；本地调试建议 `false` |
 | `ASSETS_DIR` | (自动探测) | 静态资源目录；依次探测 `ASSETS_DIR` → `./assets` → `/app/assets` → 源码树 |
-| `TEST_RUNS` | `2` | 每级测试轮数（取均值）。单轮只有 1 个样本，无法区分「真并行」和「只是还没排队」 |
+| `TEST_RUNS` | `1` | 每级测试轮数（取均值）。单轮请求数已 ≥ 并发数（band 公式），本身就有多波；需要跨轮平均时再调高 |
 | `QUESTIONS_PER_RUN` | `20` | 每次随机抽题数 |
 | `MAX_TOKENS` | `512` | 模型输出最大 token |
 | `REQUEST_TIMEOUT_SECS` | `1800` | 单次请求超时 |
