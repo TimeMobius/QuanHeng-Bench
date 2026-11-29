@@ -69,8 +69,9 @@ pub struct Config {
     pub requests_per_level: usize,
     /// Number of test runs per concurrency level (for averaging).
     ///
-    /// Default 2: a single round gives one sample per level, which cannot
-    /// distinguish "truly parallel" from "just did not queue yet".
+    /// Default 1: a level already issues `requests_for_level()` requests, which
+    /// is ≥ concurrency, so even one round yields multiple waves. Raise it when
+    /// you need averaging across rounds (e.g. noisy shared hardware).
     pub test_runs: usize,
     /// Number of random questions per test run
     pub questions_per_run: usize,
@@ -177,7 +178,7 @@ impl Config {
         }
 
         let requests_per_level = env_parse::<usize>("REQUESTS_PER_LEVEL", 10);
-        let test_runs = env_parse::<usize>("TEST_RUNS", 2);
+        let test_runs = env_parse::<usize>("TEST_RUNS", 1);
         if test_runs == 0 {
             panic!("TEST_RUNS must be >= 1");
         }

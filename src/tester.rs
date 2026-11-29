@@ -627,6 +627,8 @@ impl TestRunner {
             tokens_per_second,
             total_tokens,
             prompt_tokens,
+            prompt_chars: spec.question.chars().count() as i64,
+            output_chars: stats.content.chars().count() as i64,
             used_usage,
             single_request_ms: total_duration.as_secs_f64() * 1000.0,
             success: true,
@@ -819,6 +821,18 @@ impl TestRunner {
         } else {
             0.0
         };
+        let prompt_chars_avg = if success_count > 0 {
+            measured_results.iter().map(|r| r.prompt_chars).sum::<i64>() as f64
+                / success_count as f64
+        } else {
+            0.0
+        };
+        let output_chars_avg = if success_count > 0 {
+            measured_results.iter().map(|r| r.output_chars).sum::<i64>() as f64
+                / success_count as f64
+        } else {
+            0.0
+        };
         let token_source = if measured_results.iter().any(|r| r.used_usage) {
             "usage".to_string()
         } else {
@@ -876,6 +890,8 @@ impl TestRunner {
             total_tokens,
             input_tokens_avg,
             output_tokens_avg,
+            prompt_chars_avg,
+            output_chars_avg,
             token_source,
             single_request_ms,
             wave_count,
@@ -1269,6 +1285,8 @@ fn merge_runs(
         total_tokens: runs.iter().map(|run| run.total_tokens).sum(),
         input_tokens: weight_by_requests(|run| run.input_tokens_avg),
         output_tokens: weight_by_requests(|run| run.output_tokens_avg),
+        prompt_chars: weight_by_requests(|run| run.prompt_chars_avg),
+        output_chars: weight_by_requests(|run| run.output_chars_avg),
         single_request_ms: weight_by_requests(|run| run.single_request_ms),
         wave_count: runs.iter().map(|run| run.wave_count).sum(),
         saturation_ratio: weight_by_requests(|run| run.saturation_ratio),
@@ -1646,6 +1664,8 @@ mod tests {
             } else {
                 tokens as f64 / (successes + failures) as f64
             },
+            prompt_chars_avg: 128.0,
+            output_chars_avg: tokens as f64 * 4.0,
             token_source: "estimate".to_string(),
             single_request_ms,
             wave_count,

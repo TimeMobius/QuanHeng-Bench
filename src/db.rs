@@ -12,7 +12,7 @@ use crate::models::{DailyTestRecord, RunLogEntry, TrendPoint};
 pub type Db = Arc<Mutex<Connection>>;
 
 /// Schema version written to `PRAGMA user_version`.
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 /// Initialize / migrate the database schema.
 pub fn init_db(db_path: &Path, tz_offset_hours: i32) -> SqlResult<Connection> {
@@ -88,6 +88,12 @@ fn migrate(conn: &Connection, tz_offset_hours: i32) -> SqlResult<()> {
     ensure_column(conn, "single_request_ms", "REAL NOT NULL DEFAULT 0")?;
     ensure_column(conn, "wave_count", "REAL NOT NULL DEFAULT 0")?;
     ensure_column(conn, "saturation_ratio", "REAL NOT NULL DEFAULT 0")?;
+
+    // 字符数（schema v6）：tokenizer 中立的比较基准。
+    // 同样的文本，字符级 tokenizer（如 RWKV）的 token 数可能是 BPE 的数倍，
+    // 直接用 token/s 跨模型比较会误判——字符/s 不受此影响。
+    ensure_column(conn, "prompt_chars", "REAL NOT NULL DEFAULT 0")?;
+    ensure_column(conn, "output_chars", "REAL NOT NULL DEFAULT 0")?;
 
     // Cached capability of the measured endpoint: does it answer
     // `stream_options.include_usage`? Written by the once-per-run probe.
@@ -210,10 +216,10 @@ pub fn insert_record(conn: &Connection, record: &DailyTestRecord) -> SqlResult<i
          avg_output_speed_tps, avg_tps, total_tokens, success_rate, total_duration_secs,
          created_at, error_count, error_summary, created_at_local,
          input_tokens, output_tokens, token_source, protocol_version, cache_bust,
-         single_request_ms, wave_count, saturation_ratio)
+         single_request_ms, wave_count, saturation_ratio, prompt_chars, output_chars)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
                  datetime('now'), ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24,
-                 ?25, ?26)
+                 ?25, ?26, ?27, ?28)
          ON CONFLICT(test_date, model, concurrency) DO UPDATE SET
          request_count=excluded.request_count,
          avg_ttft_ms=excluded.avg_ttft_ms,
@@ -238,7 +244,9 @@ pub fn insert_record(conn: &Connection, record: &DailyTestRecord) -> SqlResult<i
          cache_bust=excluded.cache_bust,
          single_request_ms=excluded.single_request_ms,
          wave_count=excluded.wave_count,
-         saturation_ratio=excluded.saturation_ratio",
+         saturation_ratio=excluded.saturation_ratio,
+         prompt_chars=excluded.prompt_chars,
+         output_chars=excluded.output_chars",
         params![
             record.test_date,
             record.model,
@@ -266,6 +274,8 @@ pub fn insert_record(conn: &Connection, record: &DailyTestRecord) -> SqlResult<i
             record.single_request_ms,
             record.wave_count,
             record.saturation_ratio,
+            record.prompt_chars,
+            record.output_chars,
         ],
     )?;
     Ok(conn.last_insert_rowid())
@@ -305,6 +315,8 @@ fn row_to_record(row: &Row<'_>) -> SqlResult<DailyTestRecord> {
         token_source: row.get(22)?,
         protocol_version: row.get(23)?,
         cache_bust: row.get::<_, i64>(24)? != 0,
+        prompt_chars: row.get(28)?,
+        output_chars: row.get(29)?,
         single_request_ms: row.get(25)?,
         wave_count: row.get(26)?,
         saturation_ratio: row.get(27)?,
@@ -316,7 +328,7 @@ const RECORD_COLUMNS: &str = "id, test_date, model, concurrency, request_count,
         avg_output_speed_tps, avg_tps, total_tokens, success_rate, total_duration_secs,
         created_at, created_at_local, error_summary, error_count,
         input_tokens, output_tokens, token_source, protocol_version, cache_bust,
-        single_request_ms, wave_count, saturation_ratio";
+        single_request_ms, wave_count, saturation_ratio, prompt_chars, output_chars";
 
 /// Get all records for a specific date
 pub fn get_records_by_date(conn: &Connection, date: &str) -> SqlResult<Vec<DailyTestRecord>> {
@@ -543,6 +555,8 @@ mod tests {
             token_source: "usage".to_string(),
             protocol_version: "2".to_string(),
             cache_bust: true,
+            prompt_chars: 320.0,
+            output_chars: 1900.0,
             single_request_ms: 3200.0,
             wave_count: 2.0,
             saturation_ratio: 1.15,
@@ -634,7 +648,7 @@ mod tests {
     }
 
     #[test]
-    fn schema_v5_adds_protocol_and_saturation_columns() {
+    fn schema_v6_adds_protocol_saturation_and_char_columns() {
         let path = temp_db_path("v4-migrate");
         // Simulate a v3-era database: the old table shape, no protocol columns.
         {
@@ -671,7 +685,7 @@ mod tests {
         let version: i64 = migrated
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
 
         for column in [
             "input_tokens",
@@ -682,6 +696,8 @@ mod tests {
             "single_request_ms",
             "wave_count",
             "saturation_ratio",
+            "prompt_chars",
+            "output_chars",
         ] {
             assert!(
                 table_has_column(&migrated, "test_records", column).unwrap(),

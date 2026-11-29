@@ -550,12 +550,31 @@ export function compareOverlayPreset(entries, theme, options = {}) {
     return ttftOverlay(theme, labels, datasets, ttftValues);
   }
 
-  return finalize(theme, { type: 'line', data: { labels, datasets } }, {
+  const config = finalize(theme, { type: 'line', data: { labels, datasets } }, {
     x: categoryScale(theme, labels, '并发'),
     y: logScale(theme, {
       title: '吞吐 (t/s，对数)',
     }),
   });
+  return withLineLegend(config);
+}
+
+/**
+ * 图例用线段（而不是圆点）表示数据集。
+ *
+ * 对比叠加图里同一模型有两条线：Prefill 实线、Decode 虚线，颜色相同、线型不同。
+ * 默认的 usePointStyle 会把两者都画成同色圆点，读者无法区分——图例失去意义。
+ */
+function withLineLegend(config) {
+  const labels = config && config.options && config.options.plugins
+    && config.options.plugins.legend && config.options.plugins.legend.labels;
+  if (labels) {
+    labels.usePointStyle = false;
+    labels.boxWidth = 22;
+    labels.boxHeight = 2;
+    labels.padding = 12;
+  }
+  return config;
 }
 
 /** 左轴用 TTFT 时的双轴版本（两种量纲 ms 与 t/s，必须分开画）。 */
@@ -571,11 +590,12 @@ function ttftOverlay(theme, labels, datasets, ttftValues) {
     showGrid: false,
     min: 0,
   });
-  return finalize(theme, { type: 'line', data: { labels, datasets } }, {
+  const config = finalize(theme, { type: 'line', data: { labels, datasets } }, {
     x: categoryScale(theme, labels, '并发'),
     y: leftAxis,
     y1: rightAxis,
   });
+  return withLineLegend(config);
 }
 
 /** 对比：成功率（0–100）多模型叠加。 */
