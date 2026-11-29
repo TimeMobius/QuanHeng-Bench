@@ -333,9 +333,7 @@ export function ttftPreset(rows, theme) {
   const labels = rows.map((row) => fmtConcurrency(row.concurrency));
   const series = [
     lineDataset({ label: '平均 TTFT', data: rows.map((r) => r.avg_ttft_ms), color: colorFor(theme, 0), fill: true, unit: 'ms' }),
-    lineDataset({ label: 'P50', data: rows.map((r) => r.p50_ttft_ms), color: colorFor(theme, 1), dash: [6, 3], unit: 'ms', showPoints: false }),
     lineDataset({ label: 'P95', data: rows.map((r) => r.p95_ttft_ms), color: colorFor(theme, 2), dash: [6, 3], unit: 'ms', showPoints: false }),
-    lineDataset({ label: 'P99', data: rows.map((r) => r.p99_ttft_ms), color: colorFor(theme, 3), dash: [2, 3], unit: 'ms', showPoints: false }),
   ];
   const yScale = ttftUsesLogAxis(rows)
     ? logScale(theme, { title: 'TTFT (ms) · 对数轴' })
@@ -348,6 +346,39 @@ export function ttftPreset(rows, theme) {
 }
 
 /** 模型详情：吞吐双 Y 轴（输出速度 / 整体吞吐）。 */
+/**
+ * 模型详情：Decode 速度分布（与 TTFT 分位图对称）。
+ *
+ * TTFT 是「越低越好」，其 P95 是上沿；Decode 是「越高越好」，其 P95 是下沿——
+ * 读法相反，所以副标题写清楚。
+ */
+export function decodePreset(rows, theme) {
+  const hasPercentiles = rows.some((r) => Number(r.p95_output_speed_tps) > 0);
+  const datasets = [
+    lineDataset({
+      label: '平均 Decode 速度',
+      data: rows.map((r) => r.avg_output_speed_tps),
+      color: colorFor(theme, 0),
+      fill: true,
+      unit: 'tps',
+    }),
+  ];
+  if (hasPercentiles) {
+    datasets.push(lineDataset({
+      label: 'P95（最慢那部分请求）',
+      data: rows.map((r) => r.p95_output_speed_tps || null),
+      color: colorFor(theme, 2),
+      dash: [6, 3],
+      unit: 'tps',
+      showPoints: false,
+    }));
+  }
+  return finalize(theme, { type: 'line', data: { labels: rows.map((r) => fmtConcurrency(r.concurrency)), datasets } }, {
+    x: categoryScale(theme, rows.map((r) => fmtConcurrency(r.concurrency)), '并发'),
+    y: valueScale(theme, { title: 'Decode 速度 (t/s)', beginAtZero: true }),
+  });
+}
+
 export function throughputPreset(rows, theme) {
   const labels = rows.map((row) => fmtConcurrency(row.concurrency));
   const series = [

@@ -611,12 +611,17 @@ impl TestRunner {
 
         let tokens_per_second = total_tokens as f64 / total_duration.as_secs_f64().max(0.001);
 
-        // If the server emitted no per-token cadence (first token == last token),
-        // output speed and overall throughput describe the same thing.
-        let output_speed_tps = if generation_secs >= 0.1 {
+        // 解码速度只用「解码窗口」这一个口径。
+        //
+        // 之前窗口太小时用 total_duration 兜底，结果同一档里 avg 用加权窗口、
+        // 分位数用兜底值，出现均值 > 最大值的矛盾。现在统一口径，
+        // 没有真实节奏的请求打上 has_cadence=false，聚合时整体排除。
+        const MIN_CADENCE_SECS: f64 = 0.05;
+        let has_cadence = generation_secs >= MIN_CADENCE_SECS && total_tokens > 0;
+        let output_speed_tps = if has_cadence {
             total_tokens as f64 / generation_secs
         } else {
-            tokens_per_second
+            0.0
         };
 
         RequestResult {
@@ -624,11 +629,10 @@ impl TestRunner {
             concurrency: spec.concurrency,
             ttft_ms,
             output_speed_tps,
+            has_cadence,
             tokens_per_second,
             total_tokens,
             prompt_tokens,
-            prompt_chars: spec.question.chars().count() as i64,
-            output_chars: stats.content.chars().count() as i64,
             used_usage,
             single_request_ms: total_duration.as_secs_f64() * 1000.0,
             success: true,
@@ -782,19 +786,38 @@ impl TestRunner {
         let p95_ttft = percentile(&ttft_values, 95.0);
         let p99_ttft = percentile(&ttft_values, 99.0);
 
-        // 解码速度：总输出 token ÷ 总解码窗口（窗口 = 单请求墙钟 − TTFT）
-        let decode_secs: f64 = measured_results
+        // 解码速度：只用有真实节奏的请求，与分位数同一集合同一窗口。
+        //   avg   = Σ输出token / Σ解码窗口（按 token 加权）
+        //   p50/95/99 = 同一批请求各自 (token ÷ 窗口) 的分位数
+        // 两者口径一致，不会出现「均值 > 最大值」。
+        let cadenced: Vec<&RequestResult> = measured_results
+            .iter()
+            .filter(|r| r.has_cadence && r.output_speed_tps > 0.0)
+            .collect();
+        let decode_secs: f64 = cadenced
             .iter()
             .map(|r| ((r.single_request_ms - r.ttft_ms).max(1.0)) / 1000.0)
             .sum();
-        let output_tokens_sum: f64 = measured_results.iter().map(|r| r.total_tokens as f64).sum();
+        let cadenced_tokens: f64 = cadenced.iter().map(|r| r.total_tokens as f64).sum();
         let avg_output_speed = if decode_secs > 0.0 {
-            output_tokens_sum / decode_secs
+            cadenced_tokens / decode_secs
         } else {
             0.0
         };
 
-        // 端到端吞吐：总输出 token ÷ 总请求墙钟
+        // Decode 速度的分布：排序后取分位数，与 TTFT 的处理方式一致。
+        // 注意语义：decode 越高越好，所以 p95/p99 是"最慢那部分请求"的下沿，
+        // 它们越小说明慢请求越少（与 TTFT 的 p95/p99 是上沿相反）。
+        let mut decode_values: Vec<f64> = cadenced.iter().map(|r| r.output_speed_tps).collect();
+        decode_values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let min_output_speed = decode_values.first().copied().unwrap_or(0.0);
+        let max_output_speed = decode_values.last().copied().unwrap_or(0.0);
+        let p50_output_speed = percentile(&decode_values, 50.0);
+        let p95_output_speed = percentile(&decode_values, 95.0);
+        let p99_output_speed = percentile(&decode_values, 99.0);
+
+        // 端到端吞吐：总输出 token ÷ 总请求墙钟（不排除任何成功请求）
+        let output_tokens_sum: f64 = measured_results.iter().map(|r| r.total_tokens as f64).sum();
         let wall_secs: f64 = measured_results
             .iter()
             .map(|r| r.single_request_ms.max(1.0) / 1000.0)
@@ -818,18 +841,6 @@ impl TestRunner {
         };
         let output_tokens_avg = if success_count > 0 {
             total_tokens as f64 / success_count as f64
-        } else {
-            0.0
-        };
-        let prompt_chars_avg = if success_count > 0 {
-            measured_results.iter().map(|r| r.prompt_chars).sum::<i64>() as f64
-                / success_count as f64
-        } else {
-            0.0
-        };
-        let output_chars_avg = if success_count > 0 {
-            measured_results.iter().map(|r| r.output_chars).sum::<i64>() as f64
-                / success_count as f64
         } else {
             0.0
         };
@@ -886,12 +897,15 @@ impl TestRunner {
             p95_ttft_ms: p95_ttft,
             p99_ttft_ms: p99_ttft,
             avg_output_speed_tps: avg_output_speed,
+            min_output_speed_tps: min_output_speed,
+            max_output_speed_tps: max_output_speed,
+            p50_output_speed_tps: p50_output_speed,
+            p95_output_speed_tps: p95_output_speed,
+            p99_output_speed_tps: p99_output_speed,
             avg_tps,
             total_tokens,
             input_tokens_avg,
             output_tokens_avg,
-            prompt_chars_avg,
-            output_chars_avg,
             token_source,
             single_request_ms,
             wave_count,
@@ -1281,12 +1295,15 @@ fn merge_runs(
         p95_ttft_ms: weight_by_requests(|run| run.p95_ttft_ms),
         p99_ttft_ms: weight_by_requests(|run| run.p99_ttft_ms),
         avg_output_speed_tps: weight_decode,
+        min_output_speed_tps: weight_by_requests(|run| run.min_output_speed_tps),
+        max_output_speed_tps: weight_by_requests(|run| run.max_output_speed_tps),
+        p50_output_speed_tps: weight_by_requests(|run| run.p50_output_speed_tps),
+        p95_output_speed_tps: weight_by_requests(|run| run.p95_output_speed_tps),
+        p99_output_speed_tps: weight_by_requests(|run| run.p99_output_speed_tps),
         avg_tps: weight_tps,
         total_tokens: runs.iter().map(|run| run.total_tokens).sum(),
         input_tokens: weight_by_requests(|run| run.input_tokens_avg),
         output_tokens: weight_by_requests(|run| run.output_tokens_avg),
-        prompt_chars: weight_by_requests(|run| run.prompt_chars_avg),
-        output_chars: weight_by_requests(|run| run.output_chars_avg),
         single_request_ms: weight_by_requests(|run| run.single_request_ms),
         wave_count: runs.iter().map(|run| run.wave_count).sum(),
         saturation_ratio: weight_by_requests(|run| run.saturation_ratio),
@@ -1656,6 +1673,11 @@ mod tests {
             p95_ttft_ms: avg_ttft * 1.1,
             p99_ttft_ms: avg_ttft * 1.15,
             avg_output_speed_tps: 20.0,
+            min_output_speed_tps: 16.0,
+            max_output_speed_tps: 24.0,
+            p50_output_speed_tps: 20.0,
+            p95_output_speed_tps: 17.0,
+            p99_output_speed_tps: 16.5,
             avg_tps: 18.0,
             total_tokens: tokens,
             input_tokens_avg: 32.0,
@@ -1664,8 +1686,6 @@ mod tests {
             } else {
                 tokens as f64 / (successes + failures) as f64
             },
-            prompt_chars_avg: 128.0,
-            output_chars_avg: tokens as f64 * 4.0,
             token_source: "estimate".to_string(),
             single_request_ms,
             wave_count,

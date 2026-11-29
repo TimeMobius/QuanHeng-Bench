@@ -100,6 +100,12 @@ pub struct RequestResult {
     pub concurrency: usize,
     pub ttft_ms: f64,
     pub output_speed_tps: f64,
+    /// 该请求是否有真实的逐 token 节奏（首 token 与末 token 之间有明显间隔）。
+    ///
+    /// 非流式/一次性返回时解码窗口≈0，算出的"速度"没有意义。之前用
+    /// total_duration 兜底，导致同一档里 avg 用加权窗口、分位数用兜底值，
+    /// 出现"均值 > 最大值"的自相矛盾。现在改为标记并统一排除。
+    pub has_cadence: bool,
     pub tokens_per_second: f64,
     pub total_tokens: i64,
     /// Input tokens of this request: `usage.prompt_tokens` when the server
@@ -107,12 +113,6 @@ pub struct RequestResult {
     pub prompt_tokens: i64,
     /// True when the server returned a usage frame (exact-token caliber).
     pub used_usage: bool,
-    /// 输入字符数。tokenizer 各模型不同（同样的文本，字符级 tokenizer 的
-    /// token 数可能是 BPE 的数倍），所以跨模型比较"速度"时用字符数作分母
-    /// 比用 token 数更公平。
-    pub prompt_chars: i64,
-    /// 输出字符数，用途同上。
-    pub output_chars: i64,
     /// Measured wall-clock of this single request (send → last byte).
     ///
     /// Kept separate from TTFT + generation: it is the actual observed
@@ -136,11 +136,10 @@ impl RequestResult {
             concurrency,
             ttft_ms,
             output_speed_tps: 0.0,
+            has_cadence: false,
             tokens_per_second: 0.0,
             total_tokens: 0,
             prompt_tokens: 0,
-            prompt_chars: 0,
-            output_chars: 0,
             used_usage: false,
             single_request_ms: 0.0,
             success: false,
@@ -155,11 +154,10 @@ impl RequestResult {
             concurrency,
             ttft_ms: 0.0,
             output_speed_tps: 0.0,
+            has_cadence: false,
             tokens_per_second: 0.0,
             total_tokens: 0,
             prompt_tokens: 0,
-            prompt_chars: 0,
-            output_chars: 0,
             used_usage: false,
             single_request_ms: 0.0,
             success: false,
@@ -183,15 +181,19 @@ pub struct AggregatedResult {
     pub p95_ttft_ms: f64,
     pub p99_ttft_ms: f64,
     pub avg_output_speed_tps: f64,
+    /// Decode 速度分布（与 TTFT 的分位数对称）。
+    /// decode 速度是"越高越好"，所以这些是**下沿**指标：p95 越低说明慢请求越多。
+    pub min_output_speed_tps: f64,
+    pub max_output_speed_tps: f64,
+    pub p50_output_speed_tps: f64,
+    pub p95_output_speed_tps: f64,
+    pub p99_output_speed_tps: f64,
     pub avg_tps: f64,
     pub total_tokens: i64,
     /// Mean input tokens per successful request (usage or estimate).
     pub input_tokens_avg: f64,
     /// Mean output tokens per successful request.
     pub output_tokens_avg: f64,
-    /// Mean input/output characters (tokenizer-neutral basis).
-    pub prompt_chars_avg: f64,
-    pub output_chars_avg: f64,
     /// "usage" when any request in this level received an exact usage frame,
     /// otherwise "estimate" (character-based token heuristic).
     pub token_source: String,
@@ -228,6 +230,13 @@ pub struct DailyTestRecord {
     pub p95_ttft_ms: f64,
     pub p99_ttft_ms: f64,
     pub avg_output_speed_tps: f64,
+    /// Decode 速度分布（与 TTFT 的分位数对称）。
+    /// decode 速度是"越高越好"，所以这些是**下沿**指标：p95 越低说明慢请求越多。
+    pub min_output_speed_tps: f64,
+    pub max_output_speed_tps: f64,
+    pub p50_output_speed_tps: f64,
+    pub p95_output_speed_tps: f64,
+    pub p99_output_speed_tps: f64,
     pub avg_tps: f64,
     pub total_tokens: i64,
     /// Mean input tokens per request (0 for legacy v1 records).
@@ -245,11 +254,6 @@ pub struct DailyTestRecord {
     /// Whether prefix-cache busting was active for this record.
     #[serde(default)]
     pub cache_bust: bool,
-    /// Mean input/output characters (tokenizer-neutral). 0 for legacy rows.
-    #[serde(default)]
-    pub prompt_chars: f64,
-    #[serde(default)]
-    pub output_chars: f64,
     /// Measured single-request wall clock (ms). 0 for legacy v1 records.
     #[serde(default)]
     pub single_request_ms: f64,
@@ -280,25 +284,15 @@ pub struct Summary {
     pub avg_ttft_ms: Option<f64>,
     pub p95_ttft_ms: Option<f64>,
     pub avg_output_speed_tps: Option<f64>,
+    /// Decode P95（按请求数加权），与 `p95_ttft_ms` 对称。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub p95_output_speed_tps: Option<f64>,
     /// Mean input tokens per request (weighted); None for v1-only data.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_tokens: Option<f64>,
     /// Mean output tokens per request (weighted).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_tokens: Option<f64>,
-    /// Tokenizer-neutral speed: input characters ÷ TTFT (chars/s).
-    ///
-    /// 跨模型比较"预填充快不快"应看这个：同样一段文本，字符级 tokenizer
-    /// （RWKV 等）的 token 数可能是 BPE 的数倍，token/s 会系统性偏高。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub prefill_cps: Option<f64>,
-    /// Tokenizer-neutral speed: output characters ÷ decode window (chars/s).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub decode_cps: Option<f64>,
-    /// Characters per token implied by this model's tokenizer; >0 when known.
-    /// 用于提示"这两个模型的 token 口径差多少"。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub chars_per_token: Option<f64>,
     /// Prefill effective throughput = input_tokens / (TTFT / 1000), t/s.
     ///
     /// 与 Decode 速度同量纲，便于在概览里并排比较"预填充"与"解码"两个阶段。
@@ -410,12 +404,10 @@ impl Summary {
             avg_ttft_ms: ttft_by_input,
             p95_ttft_ms: weight_by(successful, |r| r.p95_ttft_ms),
             avg_output_speed_tps: decode_by_output,
+            p95_output_speed_tps: weight_by(successful, |r| r.p95_output_speed_tps),
             input_tokens: weight_opt(records, successful, |r| r.input_tokens),
             output_tokens: weight_opt(records, successful, |r| r.output_tokens),
             prefill_tps: prefill_tps_of(records, successful),
-            prefill_cps: prefill_cps_of(records),
-            decode_cps: decode_cps_of(records),
-            chars_per_token: chars_per_token_of(records),
             avg_tps: tps_by_output,
             success_rate: success_weight(|r| r.success_rate),
             duration_secs: records
@@ -426,61 +418,6 @@ impl Summary {
             max_concurrency: records.iter().map(|r| r.concurrency).max().unwrap_or(0),
         }
     }
-}
-
-/// 输入字符 ÷ TTFT 总和（字符/秒）。tokenizer 中立的预填充速度。
-fn prefill_cps_of(records: &[DailyTestRecord]) -> Option<f64> {
-    let chars: f64 = records
-        .iter()
-        .map(|r| r.prompt_chars * r.request_count as f64)
-        .sum();
-    let ttft_secs: f64 = records
-        .iter()
-        .map(|r| (r.avg_ttft_ms / 1000.0) * r.request_count as f64)
-        .sum();
-    if chars <= 0.0 || ttft_secs <= 0.0 {
-        return None;
-    }
-    Some(chars / ttft_secs)
-}
-
-/// 输出字符 ÷ 解码窗口（字符/秒）。
-fn decode_cps_of(records: &[DailyTestRecord]) -> Option<f64> {
-    let chars: f64 = records
-        .iter()
-        .map(|r| r.output_chars * r.request_count as f64)
-        .sum();
-    let decode_secs: f64 = records
-        .iter()
-        .map(|r| {
-            let tokens = r.total_tokens as f64;
-            if r.avg_output_speed_tps > 0.0 && tokens > 0.0 {
-                tokens / r.avg_output_speed_tps
-            } else {
-                0.0
-            }
-        })
-        .sum();
-    if chars <= 0.0 || decode_secs <= 0.0 {
-        return None;
-    }
-    Some(chars / decode_secs)
-}
-
-/// 该模型的 chars/token（越大说明 tokenizer 切得越粗）。
-fn chars_per_token_of(records: &[DailyTestRecord]) -> Option<f64> {
-    let chars: f64 = records
-        .iter()
-        .map(|r| (r.prompt_chars + r.output_chars) * r.request_count as f64)
-        .sum();
-    let tokens: f64 = records
-        .iter()
-        .map(|r| (r.input_tokens + r.output_tokens) * r.request_count as f64)
-        .sum();
-    if chars <= 0.0 || tokens <= 0.0 {
-        return None;
-    }
-    Some(chars / tokens)
 }
 
 /// Weighted mean of an optional per-record metric; None when every record is 0
@@ -812,6 +749,11 @@ mod tests {
             p95_ttft_ms: ttft,
             p99_ttft_ms: ttft,
             avg_output_speed_tps: tps,
+            min_output_speed_tps: tps * 0.8,
+            max_output_speed_tps: tps * 1.2,
+            p50_output_speed_tps: tps,
+            p95_output_speed_tps: tps * 0.85,
+            p99_output_speed_tps: tps * 0.8,
             avg_tps: tps,
             total_tokens,
             input_tokens,
@@ -819,8 +761,6 @@ mod tests {
             token_source: String::new(),
             protocol_version: "1".to_string(),
             cache_bust: false,
-            prompt_chars: 0.0,
-            output_chars: 0.0,
             single_request_ms: 0.0,
             wave_count: 0.0,
             saturation_ratio: 0.0,

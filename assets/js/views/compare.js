@@ -23,11 +23,12 @@ import {
 
 const MAX_MODELS = 6;
 
+// TTFT 与 Decode 各给「均值 + P95」两行，避免一个指标独占多行而另一个只有一行。
 const SUMMARY_METRICS = [
-  { key: 'avg_ttft_ms', label: '平均 TTFT', unit: 'ms', better: 'lower' },
-  { key: 'p95_ttft_ms', label: 'P95 延迟', unit: 'ms', better: 'lower' },
-  { key: 'avg_output_speed_tps', label: '输出速度', unit: 'tps', better: 'higher' },
-  { key: 'avg_tps', label: '整体吞吐', unit: 'tps', better: 'higher' },
+  { key: 'avg_ttft_ms', label: 'TTFT 均值', unit: 'ms', better: 'lower' },
+  { key: 'p95_ttft_ms', label: 'TTFT P95', unit: 'ms', better: 'lower' },
+  { key: 'avg_output_speed_tps', label: 'Decode 均值', unit: 'tps', better: 'higher' },
+  { key: 'avg_tps', label: '聚合吞吐', unit: 'tps', better: 'higher' },
   { key: 'success_rate', label: '成功率', unit: 'pct', better: 'higher' },
   { key: 'requests', label: '请求数', unit: 'count' },
   { key: 'tokens', label: 'Token 总量', unit: 'tokens' },

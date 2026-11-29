@@ -5,11 +5,11 @@
 import { html, raw, setHtml } from '../dom.js';
 import { icon } from '../icons.js';
 import {
-  fmtDateLabel, fmtDateTime, fmtDuration, fmtFixed, fmtInt, fmtMsExact, fmtPct, fmtClock,
+  fmtDateLabel, fmtDateTime, fmtDuration, fmtFixed, fmtInt, fmtMsExact, fmtPct, fmtClock, fmtTps,
   msParts, tokenParts, fmtConcurrency, statusInfo,
 } from '../format.js';
 import {
-  mountChart, ttftPreset, throughputPreset, successPreset, compositePreset, ttftUsesLogAxis,
+  mountChart, ttftPreset, decodePreset, throughputPreset, successPreset, compositePreset, ttftUsesLogAxis,
 } from '../charts.js';
 import { chartCard } from '../components/chart-card.js';
 import { renderTable, bindTableSort, nextSort } from '../components/data-table.js';
@@ -22,7 +22,20 @@ import {
 let sort = { key: 'concurrency', dir: 'asc' };
 let current = null;
 
+/**
+ * 模型详情的并发明细表。
+ *
+ * 设计原则：TTFT 与 Decode 是同等重要的两个核心指标，各占一列，
+ * 列内都是「主值 = 均值，副值 = P95」的两行结构；P50/P99 与 min/max
+ * 放进 tooltip，不单独占列（之前 TTFT 独占 4 列而 Decode 只有 1 列，失衡）。
+ */
 function columns() {
+  const distTitle = (label, avg, min, max, p50, p95, p99, fmt) => [
+    `${label} 均值 ${fmt(avg)}`,
+    `最小 ${fmt(min)} · 最大 ${fmt(max)}`,
+    `P50 ${fmt(p50)} · P95 ${fmt(p95)} · P99 ${fmt(p99)}`,
+  ].join('\n');
+
   return [
     {
       key: 'concurrency',
@@ -30,6 +43,7 @@ function columns() {
       align: 'left',
       sortable: true,
       sortDefault: 'asc',
+      sortValue: (r) => r.concurrency,
       render: (record) => html`<strong>${fmtConcurrency(record.concurrency)}</strong>`,
     },
     {
@@ -37,77 +51,92 @@ function columns() {
       label: '请求',
       sortable: true,
       sortDefault: 'desc',
+      sortValue: (r) => r.request_count,
       render: (record) => fmtInt(record.request_count),
-      sub: (record) => fmtDuration(record.total_duration_secs),
-      cellTitle: (record) => `共 ${fmtInt(record.request_count)} 请求 · 耗时 ${fmtDuration(record.total_duration_secs)}`,
+      cellTitle: (record) => `成功 ${fmtInt(record.request_count)} · 失败 ${fmtInt(record.error_count)} · 耗时 ${fmtDuration(record.total_duration_secs)}`,
     },
     {
       key: 'error_count',
       label: '错误',
       sortable: true,
       sortDefault: 'desc',
+      sortValue: (r) => r.error_count,
       render: (record) => errorCell(record),
     },
     {
+      // 主指标 1：TTFT（越低越好）
       key: 'avg_ttft_ms',
-      label: 'TTFT',
+      label: 'TTFT · 均值 / P95',
       sortable: true,
       sortDefault: 'asc',
-      render: (record) => msValue(record.avg_ttft_ms, 'ttft'),
-      sub: (record) => minMaxText(record),
-      cellTitle: (record) => `平均 ${fmtMsExact(record.avg_ttft_ms)} · 最小 ${fmtMsExact(record.min_ttft_ms)} · 最大 ${fmtMsExact(record.max_ttft_ms)}`,
+      sortValue: (r) => r.avg_ttft_ms,
+      render: (record) => html`<span class="metric-pair">
+        <span class="metric-pair__row">
+          <span class="metric-pair__label">均值</span>
+          <span class="metric-pair__value">${msValue(record.avg_ttft_ms, 'ttft')}</span>
+        </span>
+        <span class="metric-pair__row">
+          <span class="metric-pair__label">P95</span>
+          <span class="metric-pair__value">${msValue(record.p95_ttft_ms, 'is-warn')}</span>
+        </span>
+      </span>`,
+      cellTitle: (record) => distTitle('TTFT', record.avg_ttft_ms, record.min_ttft_ms,
+        record.max_ttft_ms, record.p50_ttft_ms, record.p95_ttft_ms, record.p99_ttft_ms, fmtMsExact),
     },
     {
-      key: 'p50_ttft_ms',
-      label: 'P50',
-      sortable: true,
-      sortDefault: 'asc',
-      render: (record) => msValue(record.p50_ttft_ms),
-      cellTitle: (record) => `P50 ${fmtMsExact(record.p50_ttft_ms)}`,
-    },
-    {
-      key: 'p95_ttft_ms',
-      label: 'P95',
-      sortable: true,
-      sortDefault: 'asc',
-      render: (record) => msValue(record.p95_ttft_ms, 'is-warn'),
-      cellTitle: (record) => `P95 ${fmtMsExact(record.p95_ttft_ms)}`,
-    },
-    {
-      key: 'p99_ttft_ms',
-      label: 'P99',
-      sortable: true,
-      sortDefault: 'asc',
-      render: (record) => msValue(record.p99_ttft_ms, 'is-bad'),
-      cellTitle: (record) => `P99 ${fmtMsExact(record.p99_ttft_ms)}`,
-    },
-    {
+      // 主指标 2：Decode 输出速度（越高越好）——与 TTFT 对称
       key: 'avg_output_speed_tps',
-      label: '输出速度',
+      label: 'Decode · 均值 / P95',
       sortable: true,
       sortDefault: 'desc',
-      render: (record) => tpsValue(record.avg_output_speed_tps, 'is-good'),
+      sortValue: (r) => r.avg_output_speed_tps,
+      render: (record) => html`<span class="metric-pair">
+        <span class="metric-pair__row">
+          <span class="metric-pair__label">均值</span>
+          <span class="metric-pair__value">${tpsValue(record.avg_output_speed_tps, 'is-good')}</span>
+        </span>
+        <span class="metric-pair__row">
+          <span class="metric-pair__label">P95</span>
+          <span class="metric-pair__value">${tpsValue(record.p95_output_speed_tps || 0)}</span>
+        </span>
+      </span>`,
+      cellTitle: (record) => (record.p95_output_speed_tps
+        ? distTitle('Decode', record.avg_output_speed_tps, record.min_output_speed_tps,
+          record.max_output_speed_tps, record.p50_output_speed_tps,
+          record.p95_output_speed_tps, record.p99_output_speed_tps, fmtTps)
+        : 'Decode P95 需要 protocol v2 数据；该行为历史记录'),
     },
     {
       key: 'avg_tps',
-      label: '吞吐',
+      label: '聚合吞吐',
       sortable: true,
       sortDefault: 'desc',
+      sortValue: (r) => r.avg_tps,
       render: (record) => tpsValue(record.avg_tps),
+      cellTitle: (record) => `该并发档全部请求的合计产出 ÷ 墙钟：${fmtTps(record.avg_tps)}\n（与单请求 Decode 速度不同，这是集群侧产能）`,
     },
     {
+      // Token 用 ↑↓ 分别标出输入与输出（之前只有一个 total，看不出比例）
       key: 'total_tokens',
-      label: 'Token',
+      label: 'Token ↑输入 / ↓输出',
       sortable: true,
       sortDefault: 'desc',
-      render: (record) => html`<span class="token-cell">${tokenValue(record.total_tokens)}${tokenSourceBadge(record)}</span>`,
-      cellTitle: (record) => `${fmtInt(record.total_tokens)} tokens\n${tokenCoordinate(record)}`,
+      sortValue: (r) => r.total_tokens,
+      render: (record) => html`<span class="token-cell">
+        <span class="token-io">
+          <span class="token-io__item" title="每请求输入 token">↑${fmtInt(record.input_tokens || 0)}</span>
+          <span class="token-io__item" title="每请求输出 token">↓${fmtInt(record.output_tokens || 0)}</span>
+        </span>
+        ${tokenSourceBadge(record)}
+      </span>`,
+      cellTitle: (record) => `每请求：输入 ${fmtInt(record.input_tokens || 0)} → 输出 ${fmtInt(record.output_tokens || 0)}\n合计 ${fmtInt(record.total_tokens)} 输出 token\n${tokenCoordinate(record)}`,
     },
     {
       key: 'success_rate',
       label: '成功率',
       sortable: true,
       sortDefault: 'desc',
+      sortValue: (r) => r.success_rate,
       render: (record) => rateBar(record.success_rate),
       cellTitle: (record) => `成功率 ${fmtPct(record.success_rate, 2)}`,
     },
@@ -234,12 +263,14 @@ function summaryChips(model) {
   const success = pick('success_rate');
   const outputSpeed = pick('avg_output_speed_tps');
   const overallTps = pick('avg_tps');
+  const decodeP95 = pick('p95_output_speed_tps');
   return html`
     <div class="chips">
-      ${statChip('平均 TTFT', ttft.value, ttft.unit, hasData)}
-      ${statChip('P95', p95.value, p95.unit)}
-      ${statChip('输出速度', outputSpeed === null ? '—' : fmtFixed(outputSpeed, 1), outputSpeed === null ? '' : 't/s')}
-      ${statChip('整体吞吐', overallTps === null ? '—' : fmtFixed(overallTps, 1), overallTps === null ? '' : 't/s')}
+      ${statChip('TTFT 均值', ttft.value, ttft.unit, hasData)}
+      ${statChip('TTFT P95', p95.value, p95.unit)}
+      ${statChip('Decode 均值', outputSpeed === null ? '—' : fmtFixed(outputSpeed, 1), outputSpeed === null ? '' : 't/s')}
+      ${statChip('Decode P95', decodeP95 === null ? '—' : fmtFixed(decodeP95, 1), decodeP95 === null ? '' : 't/s')}
+      ${statChip('聚合吞吐', overallTps === null ? '—' : fmtFixed(overallTps, 1), overallTps === null ? '' : 't/s')}
       ${statChip('成功率', success === null ? '—' : fmtPct(success))}
       ${statChip('请求数', hasData ? fmtInt(summary.requests) : '—')}
       ${statChip('Token', tokens.value, tokens.unit)}
@@ -256,10 +287,18 @@ function charts(ctx, model, records, date) {
     <div class="chart-grid">
       ${chartCard({
         id: 'model-ttft',
-        title: 'TTFT 与延迟分位',
-        subtitle: `平均 / P50 / P95 / P99 · 单位 ms${logAxis ? ' · 跨度大，Y 轴取对数' : ''}`,
+        title: 'TTFT 分布',
+        subtitle: `实线 = 均值 · 虚线 = P95 · 单位 ms（P50/P99 见表格 tooltip）${logAxis ? ' · 跨度大，Y 轴取对数' : ''}`,
         ariaLabel: `${model.id} 的平均 TTFT 与 P50/P95/P99 随并发变化折线图`,
         filename: `${model.id}-ttft-${date}.png`,
+        empty: !hasData,
+      })}
+      ${chartCard({
+        id: 'model-decode',
+        title: 'Decode 速度分布',
+        subtitle: '实线 = 均值 · 虚线 = P95（越高越好；P95 是"最慢那部分请求"的速度）',
+        ariaLabel: `${model.id} 的 Decode 速度均值与 P95 随并发变化折线图`,
+        filename: `${model.id}-decode-${date}.png`,
         empty: !hasData,
       })}
       ${chartCard({
@@ -405,6 +444,7 @@ export function mount(root, ctx) {
   if (!records.length) return;
 
   mountChart('model-ttft', (theme) => ttftPreset(records, theme));
+  mountChart('model-decode', (theme) => decodePreset(records, theme));
   mountChart('model-throughput', (theme) => throughputPreset(records, theme));
   mountChart('model-success', (theme) => successPreset(records, theme));
   mountChart('model-composite', (theme) => compositePreset(records, theme));
