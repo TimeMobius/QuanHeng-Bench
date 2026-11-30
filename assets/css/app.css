@@ -650,6 +650,10 @@ code { font-family: var(--font-mono); font-size: 0.92em; }
 .data-table tbody tr:last-child td { border-bottom: 0; }
 .data-table td { color: var(--text); font-variant-numeric: tabular-nums; }
 .data-table .num-strong { font-weight: 650; }
+
+/* 对比页：并发明细里该档最优的指标加粗并着色 */
+.metric-pair__value.is-best { font-weight: 700; color: var(--good); }
+.badge.is-best { font-weight: 700; }
 .data-table .sub {
   display: block; font-size: 10.5px; color: var(--text-faint);
   font-weight: 400; line-height: 1.35;

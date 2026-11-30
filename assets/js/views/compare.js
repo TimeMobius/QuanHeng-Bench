@@ -79,7 +79,7 @@ const CAPABILITIES = [
     key: 'prefill',
     label: 'Prefill',
     hint: '首 token 能力',
-    formula: '各档 Prefill t/s 等权平均 ÷ 520 × 100，夹取 0–100',
+    formula: '各档 Prefill t/s 等权平均 ÷ 675 × 100，夹取 0–100',
     // 左轴口径决定这个能力的原始值展示：TTFT 模式看延迟，Prefill 模式看吞吐。
     raw: (entry) => (leftMetric() === 'prefill'
       ? metricValue(entry.summary, 'prefill_tps')
@@ -92,7 +92,7 @@ const CAPABILITIES = [
     key: 'decode',
     label: 'Decode',
     hint: '持续解码能力',
-    formula: '各档 Decode t/s 等权平均 ÷ 90 × 100，夹取 0–100',
+    formula: '各档 Decode t/s 等权平均 ÷ 121 × 100，夹取 0–100',
     raw: (entry) => entry.summary.avg_output_speed_tps,
     rawText: (value) => (Number.isFinite(value) ? fmtTps(value) : '—'),
   },
@@ -108,7 +108,7 @@ const CAPABILITIES = [
     key: 'throughput',
     label: '综合吞吐',
     hint: '端到端产能',
-    formula: '各档聚合 t/s 等权平均 ÷ 1600 × 100，夹取 0–100',
+    formula: '各档聚合 t/s 等权平均 ÷ 2119 × 100，夹取 0–100',
     raw: (entry) => entry.summary.avg_tps,
     rawText: (value) => (Number.isFinite(value) ? fmtTps(value) : '—'),
   },
@@ -152,8 +152,6 @@ const clamp = (value, lo = 0, hi = 100) => Math.min(hi, Math.max(lo, value));
  * （最好 = 100，最差 = 20，留出可辨识的距离；全同则一律 100）。
  * 绝对分请以同页的「能力评分与算法」表为准。
  */
-const RADAR_FLOOR = 20;
-
 /**
  * 速度类能力的「100 分参考值」。
  *
@@ -165,50 +163,35 @@ const RADAR_FLOOR = 20;
  * 换到更大规模部署时可上调，否则会长期撞顶。
  */
 const CAPABILITY_SCALE = {
-  // 三项速度指标都按「各并发档等权平均」后的量级标定，
-  // 参考值取略高于当前实测上限，使最好的模型落在 85–90 分而非撞顶。
-  prefill: 520,
-  decode: 90,
-  throughput: 1600,
+  // 三项速度指标的「100 分参考值」，按当前部署实测分布标定（取最大值 ×1.15）：
+  //   prefill 225–587 t/s、decode 60–105 t/s、聚合 1168–1843 t/s
+  // 这样 12 个模型里最好的落在 87 分附近，无人撞顶，跨度 30–55 分。
+  // 换更大规模部署时按新实测上调。
+  prefill: 675,
+  decode: 121,
+  throughput: 2119,
 };
 
-function capabilityScore(key, entry, ctxScores = null) {
+function capabilityScore(key, entry) {
   const raw = rawCapability(key, entry);
-  // 无 ctxScores 时退化为绝对分（供能力表使用）
   if (raw === null) return null;
-  if (!ctxScores) {
-    // 速度类指标用**线性**刻度而不是对数。
-    //
-    // 对数刻度下 分数差 ∝ log(比值)，与基准无关：Decode 38.6 vs 47.6 t/s
-    // 相差 23%，无论基准取 10 还是 50，分数差恒为 4.6 分 —— 区分度被压没了。
-    // 线性刻度能如实反映百分比差距（同样的 23% → 约 18 分跨度）。
-    //
-    // 上限为"该指标达到即为 100 分"的参考值，按当前部署量级标定，
-    // 可通过 CAPABILITY_SCALE 调整。
-    switch (key) {
-      case 'prefill': return clamp((raw / CAPABILITY_SCALE.prefill) * 100);
-      case 'decode': return clamp((raw / CAPABILITY_SCALE.decode) * 100);
-      // 聚合吞吐是 128 并发 × 单请求速度的量级（数百~数千 t/s），
-      // 参考值单独标定。
-      case 'throughput': return clamp((raw / CAPABILITY_SCALE.throughput) * 100);
-      case 'success': return clamp(raw);
-      case 'concurrency': {
-        const ceiling = concurrencyCeiling();
-        if (!ceiling) return null;
-        return clamp((100 * Math.log2(raw)) / Math.log2(ceiling));
-      }
-      default: return null;
+  // 速度类指标用**线性**刻度而不是对数。
+  //
+  // 对数刻度下 分数差 ∝ log(比值)，与基准无关：Decode 38.6 vs 47.6 t/s
+  // 相差 23%，无论基准取多少，分数差恒为 4.6 分 —— 区分度被压没了。
+  // 线性刻度能如实反映百分比差距（同样的 23% → 约 18 分跨度）。
+  switch (key) {
+    case 'prefill': return clamp((raw / CAPABILITY_SCALE.prefill) * 100);
+    case 'decode': return clamp((raw / CAPABILITY_SCALE.decode) * 100);
+    case 'throughput': return clamp((raw / CAPABILITY_SCALE.throughput) * 100);
+    case 'success': return clamp(raw);
+    case 'concurrency': {
+      const ceiling = concurrencyCeiling();
+      if (!ceiling) return null;
+      return clamp((100 * Math.log2(raw)) / Math.log2(ceiling));
     }
+    default: return null;
   }
-  // 相对归一：全部所选模型的该项原始值 → 20..100
-  const all = ctxScores[key] || [];
-  const usable = all.filter((v) => Number.isFinite(v) && v > 0);
-  if (usable.length < 2) return 100;
-  const lo = Math.min(...usable);
-  const hi = Math.max(...usable);
-  if (hi === lo) return 100;
-  const t = (raw - lo) / (hi - lo);
-  return RADAR_FLOOR + (100 - RADAR_FLOOR) * t;
 }
 
 /** 能力的原始测量值（归一化的输入）。 */
@@ -258,16 +241,6 @@ function concurrencyCeiling() {
   return ceiling;
 }
 
-/** 收集所选模型各能力的原始值，供相对归一使用。 */
-function collectRawScores() {
-  const out = {};
-  CAPABILITIES.forEach((cap) => {
-    out[cap.key] = entries
-      .map((entry) => rawCapability(cap.key, entry))
-      .filter((v) => v !== null);
-  });
-  return out;
-}
 
 
 let selection = [];
@@ -362,7 +335,12 @@ function bestValueFor(metric) {
     .map((entry) => metricValue(entry.summary, metric.key))
     .filter((value) => Number.isFinite(value));
   if (!values.length) return null;
-  return metric.better === 'lower' ? Math.min(...values) : Math.max(...values);
+  const max = Math.max(...values);
+  const min = Math.min(...values);
+  // 所有模型相同时没有"最优"可言（如成功率都 100%），
+  // 否则会出现三列全标"最优"，标记失去意义。
+  if (max === min) return null;
+  return metric.better === 'lower' ? min : max;
 }
 
 function summaryTable() {
@@ -393,6 +371,47 @@ function summaryTable() {
   });
 }
 
+/**
+ * 每一并发档位里，各指标的「最优值」。
+ *
+ * Prefill / Decode / 成功率都是越高越好，所以取每档的最大值；
+ * 表格渲染时把等号命中的单元格加粗，一眼看出该档谁最强。
+ * 全部相同（如都 100%）时不标记，避免整行加粗反而失去意义。
+ */
+function bestByLevel() {
+  const levels = [];
+  entries.forEach((entry) => entry.records.forEach((record) => {
+    if (!levels.includes(record.concurrency)) levels.push(record.concurrency);
+  }));
+
+  const map = new Map();
+  levels.forEach((level) => {
+    const recs = entries
+      .map((entry) => entry.records.find((r) => r.concurrency === level))
+      .filter(Boolean);
+    const pick = (fn) => {
+      const vals = recs.map(fn).filter((v) => Number.isFinite(v) && v > 0);
+      if (!vals.length) return null;
+      const max = Math.max(...vals);
+      const min = Math.min(...vals);
+      // 全相同则无"最优"可言
+      return max === min ? null : max;
+    };
+    map.set(level, {
+      prefill: pick((r) => prefillOf(r)),
+      decode: pick((r) => Number(r.avg_output_speed_tps)),
+      success: pick((r) => Number(r.success_rate)),
+    });
+  });
+  return map;
+}
+
+/** 值是否等于该档最优（浮点容差）。 */
+function isTop(value, best) {
+  if (best === null || best === undefined || !Number.isFinite(value)) return false;
+  return Math.abs(value - best) < Math.max(best * 1e-6, 1e-9);
+}
+
 function concurrencyTable() {
   const levels = [];
   entries.forEach((entry) => entry.records.forEach((record) => {
@@ -419,10 +438,17 @@ function concurrencyTable() {
         // 保证任何模式下两个核心指标都在。
         const prefillMode = leftMetric() === 'prefill';
         const prefillValue = prefillOf(record);
+        const best = bestByLevel().get(row.level) || {};
+        const prefillTop = isTop(prefillValue, best.prefill);
+        const decodeTop = isTop(Number(record.avg_output_speed_tps), best.decode);
+        const successTop = isTop(Number(record.success_rate), best.success);
+
+        // 左轴口径决定第一行：TTFT 模式给延迟（ms），Prefill 模式给吞吐（t/s）。
+        // 该档最优值加粗（Prefill/Decode/成功率都是越高越好）。
         const head = prefillMode
           ? html`<span class="metric-pair__row">
               <span class="metric-pair__label">Prefill</span>
-              <span class="metric-pair__value">${prefillValue === null ? html`<span class="text-faint">—</span>` : tpsValue(prefillValue)}</span>
+              <span class="metric-pair__value${prefillTop ? ' is-best' : ''}">${prefillValue === null ? html`<span class="text-faint">—</span>` : tpsValue(prefillValue)}</span>
             </span>`
           : html`<span class="metric-pair__row">
               <span class="metric-pair__label">TTFT</span>
@@ -432,12 +458,12 @@ function concurrencyTable() {
           ${head}
           <span class="metric-pair__row">
             <span class="metric-pair__label">Decode</span>
-            <span class="metric-pair__value">${tpsValue(record.avg_output_speed_tps)}</span>
+            <span class="metric-pair__value${decodeTop ? ' is-best' : ''}">${tpsValue(record.avg_output_speed_tps)}</span>
           </span>
           <span class="metric-pair__row">
             <span class="metric-pair__label">成功率</span>
             <span class="metric-pair__value">
-              <span class="badge badge--${successTone(record.success_rate)}">${fmtPct(record.success_rate, 1)}</span>
+              <span class="badge badge--${successTone(record.success_rate)}${successTop ? ' is-best' : ''}">${fmtPct(record.success_rate, 1)}</span>
             </span>
           </span>
         </span>`;
@@ -455,11 +481,15 @@ function concurrencyTable() {
 
 function radarData() {
   const labels = CAPABILITIES.map((capability) => capability.label);
-  const raw = collectRawScores();
+  // 与「能力评分与算法」表使用**同一套绝对分**。
+  //
+  // 之前雷达用「所选模型间相对归一」，导致同一指标在雷达和表格里是两个数
+  // （如 xk-lead 综合吞吐：雷达 100 分、表格 87 分），读者无法对照。
+  // 现在统一为绝对分：一处计算、两处展示。撞顶问题改由参考值标定解决。
   const series = entries.map((entry) => ({
     label: entry.model,
     data: CAPABILITIES.map((capability) => {
-      const score = capabilityScore(capability.key, entry, raw);
+      const score = capabilityScore(capability.key, entry);
       return score === null ? 0 : Math.round(score * 10) / 10;
     }),
   }));
@@ -644,7 +674,7 @@ function resultsBody(ctx) {
       ${chartCard({
         id: 'compare-radar',
         title: '能力雷达',
-        subtitle: 'Prefill / Decode / 并发承载 / 综合吞吐 / 成功率 · 所选模型间相对归一（最好 100 / 最差 20），绝对分见下表',
+        subtitle: 'Prefill / Decode / 并发承载 / 综合吞吐 / 成功率 · 0–100 分制，与下方表格同一套分数',
         ariaLabel: '所选模型五项能力得分雷达图',
         filename: `compare-radar-${currentDate}.png`,
       })}
@@ -655,8 +685,8 @@ function resultsBody(ctx) {
         <div class="card__titles">
           <h2 class="card__title">能力评分与算法</h2>
           <p class="card__sub">
-            本表为**绝对分**：固定锚点换算，任何对比组合下都可比，但多个模型同源时容易一起撞顶。
-            雷达图改用「所选模型间相对归一」（最好 100 / 最差 20），以显出差距——判断强弱看雷达，看绝对水平看此表。
+            雷达图与本表使用**同一套绝对分**（固定参考值换算），两处数字可直接对照。
+            参考值按当前部署实测标定，若规模变化需重新校准（见代码 CAPABILITY_SCALE）。
           </p>
         </div>
       </div>
@@ -679,7 +709,7 @@ function resultsBody(ctx) {
           <h2 class="card__title">各并发明细</h2>
           <p class="card__sub">${leftMetric() === 'prefill'
             ? '每个并发档位列出 Prefill 吞吐（t/s）、Decode 输出速度（t/s）与成功率'
-            : '每个并发档位列出 TTFT（ms）、Decode 输出速度（t/s）与成功率'}</p>
+            : '每个并发档位列出 TTFT（ms）、Decode 输出速度（t/s）与成功率'} · <strong>加粗</strong> = 该档最优</p>
         </div>
       </div>
       <div class="card__body card__body--flush" data-compare-levels>${concurrencyTable()}</div>
