@@ -805,16 +805,24 @@ impl TestRunner {
             0.0
         };
 
-        // Decode 速度的分布：排序后取分位数，与 TTFT 的处理方式一致。
-        // 注意语义：decode 越高越好，所以 p95/p99 是"最慢那部分请求"的下沿，
-        // 它们越小说明慢请求越少（与 TTFT 的 p95/p99 是上沿相反）。
+        // 速度的分布必须**反向取分位**。
+        //
+        // 之前直接 percentile(sorted, 95)，对"越高越好"的速度指标而言，那取到的是
+        // **最快**的 5%，与"最慢那部分请求"恰好相反 —— 表现为 P95 > 均值，
+        // 让人误以为尾部请求反而更快。
+        //
+        // 正确做法：慢的那批在升序数组的低端，所以
+        //   P95 慢速 = 第 5 百分位（后 5% 请求）
+        //   P99 慢速 = 第 1 百分位（后 1% 请求）
+        // 这样 P95 ≤ 均值 ≤ 最快，语义与 TTFT 的 P95（上沿）对称。
         let mut decode_values: Vec<f64> = cadenced.iter().map(|r| r.output_speed_tps).collect();
         decode_values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let min_output_speed = decode_values.first().copied().unwrap_or(0.0);
         let max_output_speed = decode_values.last().copied().unwrap_or(0.0);
         let p50_output_speed = percentile(&decode_values, 50.0);
-        let p95_output_speed = percentile(&decode_values, 95.0);
-        let p99_output_speed = percentile(&decode_values, 99.0);
+        // 尾部慢速：从低端取
+        let p95_output_speed = percentile(&decode_values, 5.0);
+        let p99_output_speed = percentile(&decode_values, 1.0);
 
         // 端到端吞吐：总输出 token ÷ 总请求墙钟（不排除任何成功请求）
         let output_tokens_sum: f64 = measured_results.iter().map(|r| r.total_tokens as f64).sum();
