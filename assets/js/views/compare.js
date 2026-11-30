@@ -79,7 +79,7 @@ const CAPABILITIES = [
     key: 'prefill',
     label: 'Prefill',
     hint: '首 token 能力',
-    formula: '50 + 50·log10(Prefill t/s / 50)，夹取 0–100',
+    formula: 'Prefill t/s ÷ 200 × 100，线性刻度，夹取 0–100',
     // 左轴口径决定这个能力的原始值展示：TTFT 模式看延迟，Prefill 模式看吞吐。
     raw: (entry) => (leftMetric() === 'prefill'
       ? metricValue(entry.summary, 'prefill_tps')
@@ -92,7 +92,7 @@ const CAPABILITIES = [
     key: 'decode',
     label: 'Decode',
     hint: '持续解码能力',
-    formula: '50 + 50·log10(首字后 TPS / 10)，夹取 0–100',
+    formula: 'Decode t/s ÷ 60 × 100，线性刻度，夹取 0–100',
     raw: (entry) => entry.summary.avg_output_speed_tps,
     rawText: (value) => (Number.isFinite(value) ? fmtTps(value) : '—'),
   },
@@ -108,7 +108,7 @@ const CAPABILITIES = [
     key: 'throughput',
     label: '综合吞吐',
     hint: '端到端产能',
-    formula: '50 + 50·log10(聚合 TPS / 100)，夹取 0–100',
+    formula: '聚合 t/s ÷ 1200 × 100，线性刻度，夹取 0–100',
     raw: (entry) => entry.summary.avg_tps,
     rawText: (value) => (Number.isFinite(value) ? fmtTps(value) : '—'),
   },
@@ -154,19 +154,41 @@ const clamp = (value, lo = 0, hi = 100) => Math.min(hi, Math.max(lo, value));
  */
 const RADAR_FLOOR = 20;
 
+/**
+ * 速度类能力的「100 分参考值」。
+ *
+ * 这些是标定值，不是物理上限：达到即得 100 分，超过也按 100 计。
+ * 取值依据当前部署（单卡/小集群 + 512 token 输出）的实测区间：
+ *   Prefill   数十 ~ 两百 t/s
+ *   Decode    三十  ~ 五十 t/s
+ *   聚合吞吐  数百  ~ 数千 t/s（随并发放大）
+ * 换到更大规模部署时可上调，否则会长期撞顶。
+ */
+const CAPABILITY_SCALE = {
+  prefill: 200,
+  decode: 60,
+  throughput: 1200,
+};
+
 function capabilityScore(key, entry, ctxScores = null) {
   const raw = rawCapability(key, entry);
   // 无 ctxScores 时退化为绝对分（供能力表使用）
   if (raw === null) return null;
   if (!ctxScores) {
+    // 速度类指标用**线性**刻度而不是对数。
+    //
+    // 对数刻度下 分数差 ∝ log(比值)，与基准无关：Decode 38.6 vs 47.6 t/s
+    // 相差 23%，无论基准取 10 还是 50，分数差恒为 4.6 分 —— 区分度被压没了。
+    // 线性刻度能如实反映百分比差距（同样的 23% → 约 18 分跨度）。
+    //
+    // 上限为"该指标达到即为 100 分"的参考值，按当前部署量级标定，
+    // 可通过 CAPABILITY_SCALE 调整。
     switch (key) {
-      // Prefill 的 raw 是**吞吐**（输入 token ÷ TTFT，t/s），越高越好。
-      // 之前误用了 TTFT 的公式（100 − 40·log10），导致吞吐最高反而得分最低。
-      case 'prefill': return clamp(50 + 50 * Math.log10(raw / 50));
-      case 'decode': return clamp(50 + 50 * Math.log10(raw / 10));
-      // 聚合吞吐的量级在数百到数千 t/s（128 并发 × 单请求速度），
-      // 用 10 作基准会算出 145+ 分全部撞顶。基准改到 100 t/s。
-      case 'throughput': return clamp(50 + 50 * Math.log10(raw / 100));
+      case 'prefill': return clamp((raw / CAPABILITY_SCALE.prefill) * 100);
+      case 'decode': return clamp((raw / CAPABILITY_SCALE.decode) * 100);
+      // 聚合吞吐是 128 并发 × 单请求速度的量级（数百~数千 t/s），
+      // 参考值单独标定。
+      case 'throughput': return clamp((raw / CAPABILITY_SCALE.throughput) * 100);
       case 'success': return clamp(raw);
       case 'concurrency': {
         const ceiling = concurrencyCeiling();
