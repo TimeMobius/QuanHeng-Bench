@@ -475,6 +475,10 @@ pub fn trend_column(metric: &str) -> Option<&'static str> {
         "tps" => Some("avg_tps"),
         "output" => Some("avg_output_speed_tps"),
         "success" => Some("success_rate"),
+        // Prefill 吞吐：输入 token ÷ TTFT。该列不是真实字段，而是表达式；
+        // 逐行按请求数加权聚合后即为"各档加权平均的填充速度"。
+        // v1 记录 input_tokens 为 0，NULLIF 会让这些行变成 NULL 而非 0/0 错误。
+        "prefill" => Some("(input_tokens * 1000.0 / NULLIF(avg_ttft_ms, 0))"),
         _ => None,
     }
 }

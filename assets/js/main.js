@@ -12,6 +12,7 @@ import { parseHash, hashFor, navigate, onRouteChange } from './router.js';
 import { html, raw, setHtml, qsa, bindActions, scrollToTop } from './dom.js';
 import { icon } from './icons.js';
 import { initTheme, cycleTheme, themeIconName, themeLabel, onThemeChange } from './theme.js';
+import { tokenMetric, setTokenMetric, onTokenMetricChange } from './metric.js';
 import { fmtDateLabel, fmtDateTime, fmtInt, runStatusInfo, fmtMs } from './format.js';
 import { destroyCharts, refreshCharts, exportChartPng } from './charts.js';
 import { createPopover } from './components/popover.js';
@@ -256,6 +257,28 @@ function bindHeader() {
   // 主题
   const themeButton = document.getElementById('theme-btn');
   if (themeButton) themeButton.addEventListener('click', () => cycleTheme());
+
+  // 全局首 token 口径：首字延迟 ⇄ 填充速度
+  const metricButtons = [...document.querySelectorAll('.metric-switch__btn')];
+  const paintMetric = (metric) => {
+    metricButtons.forEach((btn) => {
+      const active = btn.dataset.metric === metric;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  };
+  metricButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (btn.dataset.metric === tokenMetric()) return;
+      setTokenMetric(btn.dataset.metric);
+    });
+  });
+  paintMetric(tokenMetric());
+  onTokenMetricChange((metric) => {
+    paintMetric(metric);
+    // 口径变了，当前页的所有指标都要重画
+    renderView({ reason: 'metric' });
+  });
 
   // 日期选择器
   const dateButton = document.getElementById('date-btn');

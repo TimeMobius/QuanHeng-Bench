@@ -20,6 +20,7 @@ import {
   bindModelAvatars, bindTableScrollHints, modelAvatar, msValue, rateBar, tpsValue, tokenValue,
   viewHead,
 } from '../components/ui.js';
+import { tokenMetric } from '../metric.js';
 
 const MAX_MODELS = 6;
 
@@ -556,41 +557,20 @@ function capabilityTable() {
 }
 
 /**
- * 左轴口径，可由 URL 参数 ?left= 切换，默认 TTFT：
- *   left=ttft     左轴 TTFT (ms) —— 看"首 token 最快"
- *   left=prefill  左轴 Prefill 吞吐 (t/s) —— 看"预填充带宽"
- * 选 prefill 但数据不足（protocol v1 无 input_tokens）时自动回退 TTFT。
+ * 左轴口径 —— 直接跟随顶栏的全局开关。
+ *
+ * 之前这里是页内独立的 ?left= 参数，与其他页面不同步：顶栏切到"填充速度"后
+ * 对比页仍是 TTFT，读者要再切一次。现在统一由 metric.js 决定，页内不再有
+ * 第二套开关（leftSwitch 已移除）。
  */
 function leftMetric() {
-  const params = (currentRoute && currentRoute.params) || null;
-  const requested = params ? params.get('left') : null;
-  if (requested === 'prefill') {
-    return hasPrefillData(entries) ? 'prefill' : 'ttft';
-  }
-  return 'ttft';
+  const metric = tokenMetric() === 'prefill' ? 'prefill' : 'ttft';
+  // 选 prefill 但当天数据无 input_tokens（protocol v1）时回退到 TTFT
+  if (metric === 'prefill' && !hasPrefillData(entries)) return 'ttft';
+  return metric;
 }
 
 /** 左轴口径切换控件。 */
-function leftSwitch(ctx) {
-  const prefillAvailable = hasPrefillData(entries);
-  const active = leftMetric();
-  const date = currentDate;
-  const make = (value, label, enabled) => {
-    const href = `#/compare?date=${encodeURIComponent(date)}&left=${value}`;
-    const cls = `level-chip${active === value ? ' is-active' : ''}${enabled ? '' : ' is-disabled'}`;
-    return enabled
-      ? html`<a class="${cls}" href="${href}">${label}</a>`
-      : html`<span class="${cls}" title="该日期无输入 token 数，无法换算 Prefill 吞吐">${label}</span>`;
-  };
-  return html`
-    <div class="level-picker">
-      <span class="level-picker__label">左轴</span>
-      ${make('ttft', 'TTFT (ms)', true)}
-      ${make('prefill', 'Prefill (t/s)', prefillAvailable)}
-      <span class="hint" style="margin-left:8px">右轴固定为 Decode 输出速度</span>
-    </div>
-  `;
-}
 
 function overlayTitle() {
   return leftMetric() === 'prefill'
@@ -654,8 +634,6 @@ function resultsBody(ctx) {
   const rad = radarData();
 
   return html`
-    ${leftSwitch(ctx)}
-
     <div class="chart-grid">
       ${chartCard({
         id: 'compare-overlay',

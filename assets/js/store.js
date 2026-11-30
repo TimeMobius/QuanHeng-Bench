@@ -13,6 +13,9 @@ export const PREF = {
   trendConcurrency: 'hc.trend.concurrency',
   trendRange: 'hc.trend.range',
   modelSort: 'hc.modelSort',
+  // 全局「首 token 口径」：ttft = 显示首字延迟(ms)，prefill = 显示填充速度(t/s)。
+  // 概览/模型/对比/趋势四个页面共用，切换后各页的对应指标随之变化。
+  tokenMetric: 'hc.tokenMetric',
 };
 
 export function readPref(key, fallback) {

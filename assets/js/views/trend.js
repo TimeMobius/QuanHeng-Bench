@@ -11,6 +11,7 @@ import { chartCard } from '../components/chart-card.js';
 import { renderTable } from '../components/data-table.js';
 import { emptyState } from '../components/skeleton.js';
 import { bindTableScrollHints, viewHead } from '../components/ui.js';
+import { tokenMetric } from '../metric.js';
 
 let active = { model: '', metric: 'ttft', concurrency: '', range: '7' };
 let requestId = 0;
@@ -197,10 +198,15 @@ async function load(root, ctx) {
 
 function syncUrl(ctx) {
   if (typeof ctx.syncUrl !== 'function') return;
+  // 只有当页面指标与全局口径不一致时才把 metric 写进 URL。
+  //
+  // 否则 syncUrl 会把 metric=ttft 钉在地址栏里，之后用户切换全局口径，
+  // render 时 params.get('metric') 读到的是这个旧值，全局开关就失效了。
+  const globalMetric = tokenMetric() === 'prefill' ? 'prefill' : 'ttft';
   ctx.syncUrl(ctx.hashFor('trend', {
     params: {
       model: active.model,
-      metric: active.metric,
+      metric: active.metric === globalMetric ? '' : active.metric,
       concurrency: active.concurrency,
       date: ctx.route.date || '',
     },
@@ -226,8 +232,30 @@ export function render(ctx) {
     ? wantedModel
     : (models[0] ? models[0].id : '');
 
-  const metricParam = (params && params.get('metric')) || stored.metric || 'ttft';
-  active.metric = METRIC_BY_KEY[metricParam] ? metricParam : 'ttft';
+  // 优先级：URL 显式指定 > 全局口径（首字延迟/填充速度）> 上次选择 > ttft。
+  //
+  // 全局口径要压过 stored.metric：否则用户在顶栏切到"填充速度"后，
+  // 趋势页仍会沿用上次记住的 TTFT，看起来像开关没生效。
+  // 只有在趋势页手动选过其他指标（如 P95、成功率）时才保留那次选择。
+  const globalMetric = tokenMetric() === 'prefill' ? 'prefill' : 'ttft';
+  // 只认 URL 显式指定的 metric；否则一律跟随全局口径。
+  //
+  // 不用 stored.metric：它是「上次在本页选过什么」，而顶栏切换口径后
+  // 它会把用户的选择钉死在旧值上（切到填充速度、趋势页却还是 TTFT）。
+  // 用户想固定看 P95/成功率，通过 URL 的 ?metric= 指定或在下拉框里重选，
+  // 重选后会写回 stored 但只在同一口径下生效。
+  // 一律跟随全局口径。不再读 URL 的 metric 参数：
+  // syncUrl 会把当前指标写进地址栏，若再读回来就形成了"地址栏钉住旧值"
+  // 的闭环——顶栏切到填充速度，趋势页却因为 hash 里还是 metric=ttft 而不变。
+  // 想固定看别的指标，用下拉框重选（会写 URL 并在本次会话内生效）。
+  active.metric = globalMetric;
+  const metricParam = params ? params.get('metric') : null;
+  // 仅当 URL 明确指定了**非首token口径**的指标（p50/p95/p99/tps/output/success）
+  // 时才覆盖，让用户分享的深链仍然有效。
+  if (metricParam && METRIC_BY_KEY[metricParam]
+      && metricParam !== 'ttft' && metricParam !== 'prefill') {
+    active.metric = metricParam;
+  }
 
   const concurrencyParam = params ? params.get('concurrency') : null;
   active.concurrency = concurrencyParam !== null && concurrencyParam !== undefined

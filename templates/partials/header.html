@@ -21,6 +21,13 @@
     </nav>
 
     <div class="app-header__actions">
+      <div class="metric-switch" role="group" aria-label="首 token 口径：首字延迟或填充速度">
+        <button class="metric-switch__btn" type="button" data-metric="ttft"
+                aria-pressed="true" title="显示首 token 延迟（ms），越低越好">首字延迟</button>
+        <button class="metric-switch__btn" type="button" data-metric="prefill"
+                aria-pressed="false" title="显示预填充吞吐（输入 token ÷ TTFT），越高越好">填充速度</button>
+      </div>
+
       <div class="popover-wrap" id="date-control">
         <button class="btn btn-outline date-btn" type="button" id="date-btn"
                 aria-haspopup="dialog" aria-expanded="false" aria-controls="date-popover">

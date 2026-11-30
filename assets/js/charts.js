@@ -18,6 +18,7 @@ export const TREND_METRICS = [
   { key: 'p50', label: 'P50 延迟', unit: 'ms' },
   { key: 'p95', label: 'P95 延迟', unit: 'ms' },
   { key: 'p99', label: 'P99 延迟', unit: 'ms' },
+  { key: 'prefill', label: '填充速度 (Prefill)', unit: 'tps' },
   { key: 'tps', label: '整体吞吐', unit: 'tps' },
   { key: 'output', label: '输出速度', unit: 'tps' },
   { key: 'success', label: '成功率', unit: 'pct' },
@@ -352,6 +353,39 @@ export function ttftPreset(rows, theme) {
  * TTFT 是「越低越好」，其 P95 是上沿；Decode 是「越高越好」，其 P95 是下沿——
  * 读法相反，所以副标题写清楚。
  */
+/**
+ * 模型详情：填充速度随并发的变化（与 TTFT 图互斥，由全局口径决定）。
+ *
+ * Prefill 吞吐 = 该档每请求输入 token ÷ 平均 TTFT。v1 记录没有 input_tokens，
+ * 这些点会是 null，图表自然断开而不是掉到 0。
+ */
+export function prefillPreset(rows, theme) {
+  const value = (r) => {
+    const input = Number(r.input_tokens);
+    if (!(input > 0) || !(r.avg_ttft_ms > 0)) return null;
+    return input / (r.avg_ttft_ms / 1000);
+  };
+  const labels = rows.map((r) => fmtConcurrency(r.concurrency));
+  return finalize(theme, {
+    type: 'line',
+    data: {
+      labels,
+      datasets: [
+        lineDataset({
+          label: '填充速度 (t/s)',
+          data: rows.map(value),
+          color: colorFor(theme, 0),
+          fill: true,
+          unit: 'tps',
+        }),
+      ],
+    },
+  }, {
+    x: categoryScale(theme, labels, '并发'),
+    y: valueScale(theme, { title: '填充速度 (t/s)', beginAtZero: true }),
+  });
+}
+
 export function decodePreset(rows, theme) {
   const hasPercentiles = rows.some((r) => Number(r.p95_output_speed_tps) > 0);
   const datasets = [

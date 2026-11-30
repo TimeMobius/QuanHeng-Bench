@@ -14,10 +14,12 @@ import {
   bindModelAvatars, bindTableScrollHints, kpiCard, modelAvatar, protocolBadge, rateBar,
   statusBadge, statusDot, viewHead, msValue, tpsValue, tokenValue,
 } from '../components/ui.js';
+import { tokenMetric, tokenMetricLabel, tokenMetricUnit, tokenPrimary, hasPrefillData } from '../metric.js';
 
 const TONES = ['', 'is-warn', 'is-bad'];
 
 let sort = { key: 'avg_ttft', dir: 'asc' };
+// 全局首 token 口径变化时重置排序，避免按不存在的列排序
 let latest = { dashboard: null, date: '' };
 let currentLevel = null;
 
@@ -218,19 +220,26 @@ function kpiRow(ctx) {
             : '全部成功')
           : '该档暂无请求',
       })}
-      ${kpiCard({
-        label: '平均 TTFT',
-        value: ttft.value,
-        unit: ttft.unit,
-        accent: Boolean(agg),
-        hint: bestLink(best.ttft, (v) => fmtMs(v)),
-      })}
-      ${kpiCard({
-        label: 'Prefill 吞吐',
-        value: prefill === null ? '—' : fmtFixed(prefill, 1),
-        unit: prefill === null ? '' : 't/s',
-        hint: prefill === null ? '本档无输入 token 数（protocol v1）' : '输入 token ÷ TTFT · 含排队与网络',
-      })}
+      ${(() => {
+        // 首 token 阶段只展示一种口径（全局开关决定），避免同时给"延迟"和"速度"
+        const metric = tokenMetric();
+        if (metric === 'prefill') {
+          return kpiCard({
+            label: '填充速度',
+            value: prefill === null ? '—' : fmtFixed(prefill, 1),
+            unit: prefill === null ? '' : 't/s',
+            accent: Boolean(agg),
+            hint: prefill === null ? '本档无输入 token 数（protocol v1）' : '输入 token ÷ TTFT · 含排队与网络',
+          });
+        }
+        return kpiCard({
+          label: '首字延迟',
+          value: ttft.value,
+          unit: ttft.unit,
+          accent: Boolean(agg),
+          hint: bestLink(best.ttft, (v) => fmtMs(v)),
+        });
+      })()}
       ${kpiCard({
         label: 'Decode 吞吐',
         value: decode === null ? '—' : fmtFixed(decode, 1),
@@ -319,29 +328,31 @@ function columns() {
       sortValue: (model) => ({ good: 0, warn: 1, bad: 2, none: 3 }[model.status] ?? 4),
       render: (model) => html`<span class="cell-model" style="gap:6px">${statusDot(model.status)}${statusBadge(model.status)}</span>`,
     },
-    {
-      key: 'avg_ttft',
-      label: 'TTFT',
-      sortable: true,
-      sortDefault: 'asc',
-      sortValue: val((r) => Number(r.avg_ttft_ms)),
-      render: (model) => { const r = rec(model); return r ? msValue(r.avg_ttft_ms) : html`<span class="text-faint">—</span>`; },
-    },
-    {
-      key: 'prefill',
-      label: 'Prefill',
-      sortable: true,
-      sortDefault: 'desc',
-      sortValue: val((r) => (Number(r.input_tokens) > 0 && Number(r.avg_ttft_ms) > 0
-        ? Number(r.input_tokens) / (Number(r.avg_ttft_ms) / 1000) : null)),
-      render: (model) => {
-        const r = rec(model);
-        if (!r || !(Number(r.input_tokens) > 0) || !(Number(r.avg_ttft_ms) > 0)) {
-          return html`<span class="text-faint">—</span>`;
-        }
-        return tpsValue(Number(r.input_tokens) / (Number(r.avg_ttft_ms) / 1000));
+    // 首 token 阶段只留一列，由全局口径决定显示延迟还是填充速度
+    tokenMetric() === 'prefill'
+      ? {
+        key: 'prefill',
+        label: '填充速度',
+        sortable: true,
+        sortDefault: 'desc',
+        sortValue: val((r) => (Number(r.input_tokens) > 0 && Number(r.avg_ttft_ms) > 0
+          ? Number(r.input_tokens) / (Number(r.avg_ttft_ms) / 1000) : null)),
+        render: (model) => {
+          const r = rec(model);
+          if (!r || !(Number(r.input_tokens) > 0) || !(Number(r.avg_ttft_ms) > 0)) {
+            return html`<span class="text-faint">—</span>`;
+          }
+          return tpsValue(Number(r.input_tokens) / (Number(r.avg_ttft_ms) / 1000));
+        },
+      }
+      : {
+        key: 'avg_ttft',
+        label: '首字延迟',
+        sortable: true,
+        sortDefault: 'asc',
+        sortValue: val((r) => Number(r.avg_ttft_ms)),
+        render: (model) => { const r = rec(model); return r ? msValue(r.avg_ttft_ms) : html`<span class="text-faint">—</span>`; },
       },
-    },
     {
       key: 'decode',
       label: 'Decode',
@@ -411,6 +422,12 @@ export function render(ctx) {
   const requested = levelOf(ctx);
   const activeLevel = (requested && levels.includes(requested)) ? requested : defaultLevel(levels);
   currentLevel = activeLevel;
+
+  // 首 token 列在两种口径下 key 不同，切口径后若沿用旧 key 会按空列排序
+  const tokenKey = tokenMetric() === 'prefill' ? 'prefill' : 'avg_ttft';
+  if (sort.key === 'prefill' || sort.key === 'avg_ttft') {
+    if (sort.key !== tokenKey) sort = { key: tokenKey, dir: sort.dir };
+  }
 
   const tested = models.filter((model) => model.has_data);
   const levelsText = levels.map((l) => fmtConcurrency(l)).join(' / ');

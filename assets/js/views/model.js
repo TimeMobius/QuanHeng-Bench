@@ -9,7 +9,7 @@ import {
   msParts, tokenParts, fmtConcurrency, statusInfo,
 } from '../format.js';
 import {
-  mountChart, ttftPreset, decodePreset, throughputPreset, successPreset, compositePreset, ttftUsesLogAxis,
+  mountChart, ttftPreset, prefillPreset, decodePreset, throughputPreset, successPreset, compositePreset, ttftUsesLogAxis,
 } from '../charts.js';
 import { chartCard } from '../components/chart-card.js';
 import { renderTable, bindTableSort, nextSort } from '../components/data-table.js';
@@ -18,6 +18,7 @@ import {
   bindModelAvatars, bindTableScrollHints, errorCell, minMaxText, msValue, rateBar, statChip,
   statusBadge, tokenValue, tokenSourceBadge, tokenCoordinate, tpsValue, viewHead, modelAvatar,
 } from '../components/ui.js';
+import { tokenMetric } from '../metric.js';
 
 let sort = { key: 'concurrency', dir: 'asc' };
 let current = null;
@@ -63,14 +64,40 @@ function columns() {
       sortValue: (r) => r.error_count,
       render: (record) => errorCell(record),
     },
-    {
-      // 主指标 1：TTFT（越低越好）
-      key: 'avg_ttft_ms',
-      label: 'TTFT · 均值 / P95',
-      sortable: true,
-      sortDefault: 'asc',
-      sortValue: (r) => r.avg_ttft_ms,
-      render: (record) => html`<span class="metric-pair">
+    // 主指标 1：由全局口径决定（首字延迟 ms / 填充速度 t/s）
+    tokenMetric() === 'prefill'
+      ? {
+        key: 'prefill',
+        label: '填充速度',
+        sortable: true,
+        sortDefault: 'desc',
+        sortValue: (r) => {
+          const input = Number(r.input_tokens);
+          return input > 0 && r.avg_ttft_ms > 0 ? input / (r.avg_ttft_ms / 1000) : null;
+        },
+        render: (record) => {
+          const input = Number(record.input_tokens);
+          if (!(input > 0) || !(record.avg_ttft_ms > 0)) {
+            return html`<span class="text-faint">—</span>`;
+          }
+          return tpsValue(input / (record.avg_ttft_ms / 1000), 'is-good');
+        },
+        cellTitle: (record) => {
+          const input = Number(record.input_tokens);
+          if (!(input > 0) || !(record.avg_ttft_ms > 0)) {
+            return '该行无输入 token 数（protocol v1），无法换算填充速度';
+          }
+          return `输入 ${fmtInt(input)} tok ÷ TTFT ${fmtMsExact(record.avg_ttft_ms)}\n` +
+            `按 P95 延迟换算的下界 ${fmtTps(input / (record.p95_ttft_ms / 1000))}`;
+        },
+      }
+      : {
+        key: 'avg_ttft_ms',
+        label: '首字延迟 · 均值 / P95',
+        sortable: true,
+        sortDefault: 'asc',
+        sortValue: (r) => r.avg_ttft_ms,
+        render: (record) => html`<span class="metric-pair">
         <span class="metric-pair__row">
           <span class="metric-pair__label">均值</span>
           <span class="metric-pair__value">${msValue(record.avg_ttft_ms, 'ttft')}</span>
@@ -80,9 +107,9 @@ function columns() {
           <span class="metric-pair__value">${msValue(record.p95_ttft_ms, 'is-warn')}</span>
         </span>
       </span>`,
-      cellTitle: (record) => distTitle('TTFT', record.avg_ttft_ms, record.min_ttft_ms,
-        record.max_ttft_ms, record.p50_ttft_ms, record.p95_ttft_ms, record.p99_ttft_ms, fmtMsExact),
-    },
+        cellTitle: (record) => distTitle('TTFT', record.avg_ttft_ms, record.min_ttft_ms,
+          record.max_ttft_ms, record.p50_ttft_ms, record.p95_ttft_ms, record.p99_ttft_ms, fmtMsExact),
+      },
     {
       // 主指标 2：Decode 输出速度（越高越好）——与 TTFT 对称
       key: 'avg_output_speed_tps',
@@ -259,6 +286,7 @@ function summaryChips(model) {
   const pick = (key) => (hasData && Number.isFinite(summary[key]) ? summary[key] : null);
   const ttft = msParts(pick('avg_ttft_ms'));
   const p95 = msParts(pick('p95_ttft_ms'));
+  const prefillTps = pick('prefill_tps');
   const tokens = tokenParts(pick('tokens'));
   const success = pick('success_rate');
   const outputSpeed = pick('avg_output_speed_tps');
@@ -266,8 +294,12 @@ function summaryChips(model) {
   const decodeP95 = pick('p95_output_speed_tps');
   return html`
     <div class="chips">
-      ${statChip('TTFT 均值', ttft.value, ttft.unit, hasData)}
-      ${statChip('TTFT P95', p95.value, p95.unit)}
+      ${tokenMetric() === 'prefill'
+        ? statChip('填充速度', prefillTps === null ? '—' : fmtFixed(prefillTps, 1), prefillTps === null ? '' : 't/s', hasData)
+        : statChip('首字延迟', ttft.value, ttft.unit, hasData)}
+      ${tokenMetric() === 'prefill'
+        ? ''
+        : statChip('首字 P95', p95.value, p95.unit)}
       ${statChip('Decode 均值', outputSpeed === null ? '—' : fmtFixed(outputSpeed, 1), outputSpeed === null ? '' : 't/s')}
       ${statChip('Decode P95', decodeP95 === null ? '—' : fmtFixed(decodeP95, 1), decodeP95 === null ? '' : 't/s')}
       ${statChip('聚合吞吐', overallTps === null ? '—' : fmtFixed(overallTps, 1), overallTps === null ? '' : 't/s')}
@@ -286,9 +318,11 @@ function charts(ctx, model, records, date) {
   return html`
     <div class="chart-grid">
       ${chartCard({
-        id: 'model-ttft',
-        title: 'TTFT 分布',
-        subtitle: `实线 = 均值 · 虚线 = P95 · 单位 ms（P50/P99 见表格 tooltip）${logAxis ? ' · 跨度大，Y 轴取对数' : ''}`,
+        id: tokenMetric() === 'prefill' ? 'model-prefill' : 'model-ttft',
+        title: tokenMetric() === 'prefill' ? '填充速度分布' : '首字延迟分布',
+        subtitle: tokenMetric() === 'prefill'
+          ? '实线 = 均值填充速度（输入 token ÷ TTFT）· 越高越好'
+          : `实线 = 均值 · 虚线 = P95 · 单位 ms（P50/P99 见表格 tooltip）${logAxis ? ' · 跨度大，Y 轴取对数' : ''}`,
         ariaLabel: `${model.id} 的平均 TTFT 与 P50/P95/P99 随并发变化折线图`,
         filename: `${model.id}-ttft-${date}.png`,
         empty: !hasData,
@@ -443,7 +477,11 @@ export function mount(root, ctx) {
   if (typeof ctx.rememberModel === 'function') ctx.rememberModel(model.id);
   if (!records.length) return;
 
-  mountChart('model-ttft', (theme) => ttftPreset(records, theme));
+  if (tokenMetric() === 'prefill') {
+    mountChart('model-prefill', (theme) => prefillPreset(records, theme));
+  } else {
+    mountChart('model-ttft', (theme) => ttftPreset(records, theme));
+  }
   mountChart('model-decode', (theme) => decodePreset(records, theme));
   mountChart('model-throughput', (theme) => throughputPreset(records, theme));
   mountChart('model-success', (theme) => successPreset(records, theme));

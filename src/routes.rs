@@ -559,7 +559,7 @@ async fn api_trend(
             return error_response(
                 StatusCode::BAD_REQUEST,
                 format!(
-                    "unknown metric '{metric}', expected one of ttft,p50,p95,p99,tps,output,success"
+                    "unknown metric '{metric}', expected one of ttft,p50,p95,p99,prefill,tps,output,success"
                 ),
             )
         }

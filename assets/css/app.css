@@ -536,6 +536,36 @@ code { font-family: var(--font-mono); font-size: 0.92em; }
 }
 .chart-legend__swatch { flex: 0 0 auto; overflow: visible; }
 
+/* 顶栏：全局首 token 口径开关（首字延迟 ⇄ 填充速度） */
+.metric-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--bg-elev);
+}
+.metric-switch__btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  line-height: 1;
+  padding: 6px 11px;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background .12s ease, color .12s ease;
+}
+.metric-switch__btn:hover { color: var(--text); }
+.metric-switch__btn.is-active {
+  background: var(--accent-soft, var(--info-soft));
+  color: var(--accent, var(--info));
+  font-weight: 600;
+}
+
 /* 概览：并发档位选择器（每个指标都绑定到所选档位） */
 .level-picker {
   display: flex;
