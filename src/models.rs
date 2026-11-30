@@ -358,28 +358,35 @@ impl Summary {
             None
         };
 
-        let decode_secs: f64 = records
+        // Decode 同样各档等权。按输出 token 加权时 c128 独占权重，实测会把
+        // 排序弄反：token 加权 qwen35-2b(47.6) > xk-lead(43.7)，
+        // 而各档平均 xk-lead(81.0) > qwen35-2b(68.4)。
+        let per_level_decode: Vec<f64> = records
             .iter()
-            .map(|r| {
-                let tokens = r.total_tokens as f64;
-                if r.avg_output_speed_tps > 0.0 && tokens > 0.0 {
-                    tokens / r.avg_output_speed_tps
-                } else {
-                    0.0
-                }
-            })
-            .sum();
-        let decode_by_output = if decode_secs > 0.0 {
-            Some(total_output_tokens / decode_secs)
-        } else {
+            .filter(|r| r.request_count > 0 && r.avg_output_speed_tps > 0.0)
+            .map(|r| r.avg_output_speed_tps)
+            .collect();
+        let decode_by_output = if per_level_decode.is_empty() {
             None
+        } else {
+            Some(per_level_decode.iter().sum::<f64>() / per_level_decode.len() as f64)
         };
 
-        let wall_secs: f64 = records.iter().map(|r| r.total_duration_secs).sum();
-        let tps_by_output = if wall_secs > 0.0 {
-            Some(total_output_tokens / wall_secs)
-        } else {
+        // 聚合吞吐同样用「各档等权平均」，与 prefill 的汇总口径保持一致。
+        //
+        // 按总量相除时，请求数多的档（c128）权重压倒性占优，会掩盖低并发的
+        // 表现：实测 qwen35-2b 总量相除 899 t/s < xk-lead 1039 t/s，
+        // 但按各档平均则是 1453 > 1234 —— 排序直接反转。既然能力评分回答的是
+        // 「整体表现」，就应各档等权。
+        let per_level_tps: Vec<f64> = records
+            .iter()
+            .filter(|r| r.request_count > 0 && r.total_duration_secs > 0.0 && r.total_tokens > 0)
+            .map(|r| r.total_tokens as f64 / r.total_duration_secs)
+            .collect();
+        let tps_by_output = if per_level_tps.is_empty() {
             None
+        } else {
+            Some(per_level_tps.iter().sum::<f64>() / per_level_tps.len() as f64)
         };
         let success_weight = |pick: fn(&DailyTestRecord) -> f64| -> Option<f64> {
             if attempts == 0 {
@@ -449,18 +456,24 @@ fn prefill_tps_of(records: &[DailyTestRecord], total: usize) -> Option<f64> {
     if total == 0 {
         return None;
     }
-    let input_tokens: f64 = records
+    // 各并发档**等权**平均，而不是按 token 量加权。
+    //
+    // 按 token 加权会让高并发档独占话语权：c128 有 128 个请求、约 2 万输入
+    // token，权重是 c1（10 请求 / 850 token）的 24 倍。结果是「低并发的优势
+    // 被稀释、高并发的劣势被放大」——xk-lead 在 c1 比 qwen35-2b 快 10%，
+    // 在 c128 慢 58%，加权后总分反而最低，与「整体 prefill 性能」的直觉相悖。
+    //
+    // 等权平均回答的是「这个模型在各个并发条件下平均表现如何」，
+    // 与雷达图/能力评分的语义一致。
+    let per_level: Vec<f64> = records
         .iter()
-        .map(|r| r.input_tokens * r.request_count as f64)
-        .sum();
-    let ttft_secs: f64 = records
-        .iter()
-        .map(|r| (r.avg_ttft_ms / 1000.0) * r.request_count as f64)
-        .sum();
-    if input_tokens <= 0.0 || ttft_secs <= 0.0 {
+        .filter(|r| r.request_count > 0 && r.input_tokens > 0.0 && r.avg_ttft_ms > 0.0)
+        .map(|r| r.input_tokens / (r.avg_ttft_ms / 1000.0))
+        .collect();
+    if per_level.is_empty() {
         return None;
     }
-    Some(input_tokens / ttft_secs)
+    Some(per_level.iter().sum::<f64>() / per_level.len() as f64)
 }
 
 /// One model as exposed by the dashboard payload.
@@ -772,10 +785,13 @@ mod tests {
     }
 
     #[test]
-    fn summary_weights_speed_metrics_by_token_volume() {
-        // 两档数据，故意让"按请求数"和"按 token 量"得出不同答案：
+    fn summary_averages_speed_metrics_per_level_not_by_token_volume() {
+        // 两档数据，刻意让"各档等权"和"按 token 量加权"得出不同排序：
         //   c1 : 3 请求 × 输入 1000 / 输出 10，TTFT 100ms，decode 10 t/s
         //   c8 : 1 请求 × 输入  100 / 输出 900，TTFT 500ms，decode 30 t/s
+        //
+        // 各档等权：decode = (10+30)/2 = 20 t/s
+        // 按 token 加权：930 / (30/10 + 900/30) ≈ 28.2 t/s  ← 已被否决
         let records = vec![
             record_tokens("m", 1, 3, 1, 100.0, 10.0, 75.0, 1000.0, 10.0, 30),
             record_tokens("m", 8, 1, 0, 500.0, 30.0, 100.0, 100.0, 900.0, 900),
@@ -790,23 +806,30 @@ mod tests {
             "成功率仍按请求数加权"
         );
 
-        // TTFT 按输入 token 加权：输入总量 = 3×1000 + 1×100 = 3100
-        //   (100×3000 + 500×100) / 3100 = 112.9ms
-        // 若按请求数加权会得到 (100×3 + 500×1)/4 = 200ms —— 这里要的是前者。
-        let expect_ttft = (100.0 * 3000.0 + 500.0 * 100.0) / 3100.0;
+        // Prefill 各档等权：(1000/0.1 + 100/0.5) / 2 = (10000 + 200) / 2 = 5100
+        let expect_prefill = (1000.0 / 0.1 + 100.0 / 0.5) / 2.0;
         assert!(
-            (summary.avg_ttft_ms.unwrap() - expect_ttft).abs() < 1e-6,
-            "TTFT 应按输入 token 加权，得到 {expect_ttft:.1}ms，实际 {:?}",
-            summary.avg_ttft_ms
+            (summary.prefill_tps.unwrap() - expect_prefill).abs() < 1e-6,
+            "Prefill 应各档等权：期望 {}, 实际 {:?}",
+            expect_prefill,
+            summary.prefill_tps
         );
 
-        // Decode 按输出 token 加权：输出总量 930，
-        //   解码窗口 = 30/10 + 900/30 = 3 + 30 = 33s → 930/33 = 28.18 t/s
-        // 若按请求数加权会得到 (10×3 + 30×1)/4 = 15 t/s —— 这里要的是前者。
-        let expect_decode = 930.0 / (30.0 / 10.0 + 900.0 / 30.0);
+        // Decode 各档等权：(10 + 30) / 2 = 20
         assert!(
-            (summary.avg_output_speed_tps.unwrap() - expect_decode).abs() < 1e-6,
-            "Decode 应按输出 token 加权，得到 {expect_decode:.2} t/s"
+            (summary.avg_output_speed_tps.unwrap() - 20.0).abs() < 1e-9,
+            "Decode 应各档等权 = 20 t/s，实际 {:?}",
+            summary.avg_output_speed_tps
+        );
+
+        // 聚合吞吐各档等权：两档 total_duration 都是 10s（fixture 固定值），
+        // 各自的 total_tokens/duration = 3.0 与 90.0，等权平均 46.5。
+        let expect_tps = ((30.0 / 10.0) + (900.0 / 10.0)) / 2.0;
+        assert!(
+            (summary.avg_tps.unwrap() - expect_tps).abs() < 1e-6,
+            "聚合吞吐应各档等权：期望 {}, 实际 {:?}",
+            expect_tps,
+            summary.avg_tps
         );
 
         assert_eq!(summary.max_concurrency, 8);

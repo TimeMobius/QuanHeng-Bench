@@ -79,7 +79,7 @@ const CAPABILITIES = [
     key: 'prefill',
     label: 'Prefill',
     hint: '首 token 能力',
-    formula: 'Prefill t/s ÷ 200 × 100，线性刻度，夹取 0–100',
+    formula: '各档 Prefill t/s 等权平均 ÷ 520 × 100，夹取 0–100',
     // 左轴口径决定这个能力的原始值展示：TTFT 模式看延迟，Prefill 模式看吞吐。
     raw: (entry) => (leftMetric() === 'prefill'
       ? metricValue(entry.summary, 'prefill_tps')
@@ -92,7 +92,7 @@ const CAPABILITIES = [
     key: 'decode',
     label: 'Decode',
     hint: '持续解码能力',
-    formula: 'Decode t/s ÷ 60 × 100，线性刻度，夹取 0–100',
+    formula: '各档 Decode t/s 等权平均 ÷ 90 × 100，夹取 0–100',
     raw: (entry) => entry.summary.avg_output_speed_tps,
     rawText: (value) => (Number.isFinite(value) ? fmtTps(value) : '—'),
   },
@@ -108,7 +108,7 @@ const CAPABILITIES = [
     key: 'throughput',
     label: '综合吞吐',
     hint: '端到端产能',
-    formula: '聚合 t/s ÷ 1200 × 100，线性刻度，夹取 0–100',
+    formula: '各档聚合 t/s 等权平均 ÷ 1600 × 100，夹取 0–100',
     raw: (entry) => entry.summary.avg_tps,
     rawText: (value) => (Number.isFinite(value) ? fmtTps(value) : '—'),
   },
@@ -165,9 +165,11 @@ const RADAR_FLOOR = 20;
  * 换到更大规模部署时可上调，否则会长期撞顶。
  */
 const CAPABILITY_SCALE = {
-  prefill: 200,
-  decode: 60,
-  throughput: 1200,
+  // 三项速度指标都按「各并发档等权平均」后的量级标定，
+  // 参考值取略高于当前实测上限，使最好的模型落在 85–90 分而非撞顶。
+  prefill: 520,
+  decode: 90,
+  throughput: 1600,
 };
 
 function capabilityScore(key, entry, ctxScores = null) {
@@ -213,6 +215,12 @@ function capabilityScore(key, entry, ctxScores = null) {
 function rawCapability(key, entry) {
   switch (key) {
     case 'prefill': {
+      // 优先后端算好的 summary.prefill_tps（各档等权平均）。
+      // 早期版本这里用 avg_ttft + input_tokens 现算，得到的是「按 token 加权」
+      // 的另一个口径，与汇总值不一致，导致表格显示的原始值和分数对不上。
+      const agg = Number(entry.summary.prefill_tps);
+      if (Number.isFinite(agg) && agg > 0) return agg;
+      // v1 记录没有该字段时退回单档估算
       const v = entry.summary.avg_ttft_ms;
       const input = Number(entry.summary.input_tokens);
       if (!Number.isFinite(v) || v <= 0 || !(input > 0)) return null;
