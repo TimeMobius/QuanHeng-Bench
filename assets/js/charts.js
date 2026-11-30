@@ -729,17 +729,35 @@ export function radarPreset(labels, series, theme) {
   options.plugins.tooltip.callbacks = {
     label(context) {
       const value = context.parsed && context.parsed.r;
-      return `${context.dataset.label}: ${fmtFixed(value, 1)} / 100`;
+      return `${context.dataset.label}: ${fmtFixed(value, 1)} 分（本图范围 ${fmtFixed(rMin, 0)}–${fmtFixed(rMax, 0)}）`;
     },
   };
+  // 动态缩放：0–100 的固定坐标在模型都集中在 85–95 分时会把差距压平，
+  // 雷达图失去比较意义。改为按当前数据范围留边（上下各留 15%），
+  // 并把实际范围写进 tooltip 与副标题，避免"看起来差很多但其实都很高"的误读。
+  const values = series.flatMap((item) => item.data).filter((v) => Number.isFinite(v));
+  const dataMin = values.length ? Math.min(...values) : 0;
+  const dataMax = values.length ? Math.max(...values) : 100;
+  const span = Math.max(dataMax - dataMin, 1);
+  const pad = Math.max(span * 0.15, 1.5);
+  const rMin = Math.max(0, Math.floor(dataMin - pad));
+  const rMax = Math.min(100, Math.ceil(dataMax + pad));
+
   options.scales = {
     r: {
-      min: 0,
-      max: 100,
+      min: rMin,
+      max: rMax,
       angleLines: { color: theme.grid },
       grid: { color: theme.grid },
       pointLabels: { color: theme.muted, font: { size: 11, family: theme.font } },
-      ticks: { display: false, stepSize: 25 },
+      ticks: {
+        display: true,
+        color: theme.faint,
+        font: { size: 9 },
+        backdropColor: 'transparent',
+        stepSize: Math.max((rMax - rMin) / 4, 0.5),
+        callback: (value) => fmtFixed(value, 0),
+      },
     },
   };
   return {

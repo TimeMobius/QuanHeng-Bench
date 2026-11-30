@@ -556,7 +556,7 @@ function resultsBody(ctx) {
       ${chartCard({
         id: 'compare-radar',
         title: '能力雷达',
-        subtitle: 'Prefill / Decode / 并发承载 / 综合吞吐 / 成功率 · 0–100 分，固定锚点换算',
+        subtitle: 'Prefill / Decode / 并发承载 / 综合吞吐 / 成功率 · 0–100 分制，坐标按本次数据自动缩放以显出差距',
         ariaLabel: '所选模型五项能力得分雷达图',
         filename: `compare-radar-${currentDate}.png`,
       })}
@@ -567,7 +567,8 @@ function resultsBody(ctx) {
         <div class="card__titles">
           <h2 class="card__title">能力评分与算法</h2>
           <p class="card__sub">
-            左侧为 0–100 分，右侧灰字为该项原始测量值；固定锚点换算，不同对比组合下分数可比
+            左侧为该模型在 0–100 分制下的**绝对得分**（固定锚点换算，跨对比组合可比）；右侧灰字为原始测量值。
+            雷达图坐标按本次数据缩放，请以本表分数为准。
           </p>
         </div>
       </div>
