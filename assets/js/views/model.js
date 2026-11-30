@@ -113,7 +113,7 @@ function columns() {
     {
       // 主指标 2：Decode 输出速度（越高越好）——与 TTFT 对称
       key: 'avg_output_speed_tps',
-      label: 'Decode · 均值 / P95',
+      label: '输出速度 · 均值 / P95',
       sortable: true,
       sortDefault: 'desc',
       sortValue: (r) => r.avg_output_speed_tps,
@@ -128,19 +128,19 @@ function columns() {
         </span>
       </span>`,
       cellTitle: (record) => (record.p95_output_speed_tps
-        ? distTitle('Decode', record.avg_output_speed_tps, record.min_output_speed_tps,
+        ? distTitle('输出速度', record.avg_output_speed_tps, record.min_output_speed_tps,
           record.max_output_speed_tps, record.p50_output_speed_tps,
           record.p95_output_speed_tps, record.p99_output_speed_tps, fmtTps)
-        : 'Decode P95 需要 protocol v2 数据；该行为历史记录'),
+        : '输出速度 P95 需要 protocol v2 数据；该行为历史记录'),
     },
     {
       key: 'avg_tps',
-      label: '聚合吞吐',
+      label: '聚合输出',
       sortable: true,
       sortDefault: 'desc',
       sortValue: (r) => r.avg_tps,
       render: (record) => tpsValue(record.avg_tps),
-      cellTitle: (record) => `该并发档全部请求的合计产出 ÷ 墙钟：${fmtTps(record.avg_tps)}\n（与单请求 Decode 速度不同，这是集群侧产能）`,
+      cellTitle: (record) => `该并发档全部请求的合计产出 ÷ 墙钟：${fmtTps(record.avg_tps)}\n（这是并发聚合后的产能，不等于单请求的输出速度）`,
     },
     {
       // Token 用 ↑↓ 分别标出输入与输出（之前只有一个 total，看不出比例）
@@ -300,9 +300,9 @@ function summaryChips(model) {
       ${tokenMetric() === 'prefill'
         ? ''
         : statChip('首字 P95', p95.value, p95.unit)}
-      ${statChip('Decode 均值', outputSpeed === null ? '—' : fmtFixed(outputSpeed, 1), outputSpeed === null ? '' : 't/s')}
-      ${statChip('Decode P95', decodeP95 === null ? '—' : fmtFixed(decodeP95, 1), decodeP95 === null ? '' : 't/s')}
-      ${statChip('聚合吞吐', overallTps === null ? '—' : fmtFixed(overallTps, 1), overallTps === null ? '' : 't/s')}
+      ${statChip('输出速度', outputSpeed === null ? '—' : fmtFixed(outputSpeed, 1), outputSpeed === null ? '' : 't/s')}
+      ${statChip('输出 P95', decodeP95 === null ? '—' : fmtFixed(decodeP95, 1), decodeP95 === null ? '' : 't/s')}
+      ${statChip('聚合输出', overallTps === null ? '—' : fmtFixed(overallTps, 1), overallTps === null ? '' : 't/s')}
       ${statChip('成功率', success === null ? '—' : fmtPct(success))}
       ${statChip('请求数', hasData ? fmtInt(summary.requests) : '—')}
       ${statChip('Token', tokens.value, tokens.unit)}
@@ -329,17 +329,17 @@ function charts(ctx, model, records, date) {
       })}
       ${chartCard({
         id: 'model-decode',
-        title: 'Decode 速度分布',
-        subtitle: '实线 = 均值 · 虚线 = P95（越高越好；P95 是"最慢那部分请求"的速度）',
-        ariaLabel: `${model.id} 的 Decode 速度均值与 P95 随并发变化折线图`,
+        title: '输出速度分布',
+        subtitle: '实线 = 均值 · 虚线 = P95（越高越好；P95 是"最慢那部分请求"的输出速度）',
+        ariaLabel: `${model.id} 的输出速度均值与 P95 随并发变化折线图`,
         filename: `${model.id}-decode-${date}.png`,
         empty: !hasData,
       })}
       ${chartCard({
         id: 'model-throughput',
-        title: '吞吐量（双 Y 轴）',
-        subtitle: '左轴输出速度 · 右轴整体吞吐 · 单位 t/s',
-        ariaLabel: `${model.id} 的输出速度与整体吞吐双轴折线图`,
+        title: '速度与聚合输出（双 Y 轴）',
+        subtitle: '左轴输出速度（单请求）· 右轴聚合输出（并发合计）· 单位 t/s',
+        ariaLabel: `${model.id} 的输出速度与聚合输出双轴折线图`,
         filename: `${model.id}-throughput-${date}.png`,
         empty: !hasData,
       })}
@@ -354,8 +354,8 @@ function charts(ctx, model, records, date) {
       ${chartCard({
         id: 'model-composite',
         title: '综合对比',
-        subtitle: 'TTFT 左轴（ms）· 吞吐右轴（t/s）',
-        ariaLabel: `${model.id} 各并发 TTFT 与吞吐综合柱状图`,
+        subtitle: '首字延迟左轴（ms）· 聚合输出右轴（t/s）',
+        ariaLabel: `${model.id} 各并发的首字延迟与聚合输出柱状图`,
         filename: `${model.id}-composite-${date}.png`,
         empty: !hasData,
       })}

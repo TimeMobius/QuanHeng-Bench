@@ -19,7 +19,7 @@ export const TREND_METRICS = [
   { key: 'p95', label: 'P95 延迟', unit: 'ms' },
   { key: 'p99', label: 'P99 延迟', unit: 'ms' },
   { key: 'prefill', label: '填充速度 (Prefill)', unit: 'tps' },
-  { key: 'tps', label: '整体吞吐', unit: 'tps' },
+  { key: 'tps', label: '聚合输出', unit: 'tps' },
   { key: 'output', label: '输出速度', unit: 'tps' },
   { key: 'success', label: '成功率', unit: 'pct' },
 ];
@@ -346,7 +346,7 @@ export function ttftPreset(rows, theme) {
   });
 }
 
-/** 模型详情：吞吐双 Y 轴（输出速度 / 整体吞吐）。 */
+/** 模型详情：双 Y 轴（输出速度 / 聚合输出）。 */
 /**
  * 模型详情：Decode 速度分布（与 TTFT 分位图对称）。
  *
@@ -356,7 +356,7 @@ export function ttftPreset(rows, theme) {
 /**
  * 模型详情：填充速度随并发的变化（与 TTFT 图互斥，由全局口径决定）。
  *
- * Prefill 吞吐 = 该档每请求输入 token ÷ 平均 TTFT。v1 记录没有 input_tokens，
+ * 填充速度 = 该档每请求输入 token ÷ 平均 TTFT。v1 记录没有 input_tokens，
  * 这些点会是 null，图表自然断开而不是掉到 0。
  */
 export function prefillPreset(rows, theme) {
@@ -417,12 +417,12 @@ export function throughputPreset(rows, theme) {
   const labels = rows.map((row) => fmtConcurrency(row.concurrency));
   const series = [
     lineDataset({ label: '输出速度 (t/s)', data: rows.map((r) => r.avg_output_speed_tps), color: colorFor(theme, 1), fill: true, unit: 'tps', axis: 'y' }),
-    lineDataset({ label: '整体吞吐 (t/s)', data: rows.map((r) => r.avg_tps), color: colorFor(theme, 0), dash: [6, 3], unit: 'tps', axis: 'y1' }),
+    lineDataset({ label: '聚合输出 (t/s)', data: rows.map((r) => r.avg_tps), color: colorFor(theme, 0), dash: [6, 3], unit: 'tps', axis: 'y1' }),
   ];
   return finalize(theme, { type: 'line', data: { labels, datasets: series } }, {
     x: categoryScale(theme, labels, '并发'),
     y: valueScale(theme, { title: '输出速度 (t/s)' }),
-    y1: valueScale(theme, { position: 'right', title: '整体吞吐 (t/s)', showGrid: false }),
+    y1: valueScale(theme, { position: 'right', title: '聚合输出 (t/s)', showGrid: false }),
   });
 }
 
@@ -443,17 +443,17 @@ export function successPreset(rows, theme) {
   });
 }
 
-/** 模型详情：综合柱状图（TTFT 左轴 ms，吞吐/输出速度右轴 t/s）。 */
+/** 模型详情：综合柱状图（首字延迟左轴 ms，聚合输出/输出速度右轴 t/s）。 */
 export function compositePreset(rows, theme) {
   const labels = rows.map((row) => fmtConcurrency(row.concurrency));
   const series = [
     barDataset({ label: 'TTFT (ms)', data: rows.map((r) => r.avg_ttft_ms), color: colorFor(theme, 0), unit: 'ms', axis: 'y' }),
     barDataset({ label: '输出速度 (t/s)', data: rows.map((r) => r.avg_output_speed_tps), color: colorFor(theme, 1), unit: 'tps', axis: 'y1' }),
-    barDataset({ label: '整体吞吐 (t/s)', data: rows.map((r) => r.avg_tps), color: colorFor(theme, 2), unit: 'tps', axis: 'y1' }),
+    barDataset({ label: '聚合输出 (t/s)', data: rows.map((r) => r.avg_tps), color: colorFor(theme, 2), unit: 'tps', axis: 'y1' }),
   ];
   return finalize(theme, { type: 'bar', data: { labels, datasets: series } }, {
     x: categoryScale(theme, labels, '并发'),
-    y: valueScale(theme, { title: 'TTFT (ms)' }),
+    y: valueScale(theme, { title: '首字延迟 (ms)' }),
     y1: valueScale(theme, { position: 'right', title: '吞吐 (t/s)', showGrid: false }),
   });
 }
@@ -518,9 +518,9 @@ export function modelsBarPreset(models, theme, spec = {}) {
 
 /** 对比：TTFT（左轴 ms，实线）叠加输出速度（右轴 t/s，虚线），每个模型一色。 */
 /**
- * 左轴口径：把 TTFT 换算成「Prefill 有效吞吐」= input_tokens / TTFT。
+ * 左轴口径：把 TTFT 换算成「填充速度」= input_tokens / TTFT。
  *
- * 为什么值得换：右轴是 Decode 吞吐（t/s），左轴若也是 t/s，双轴就变成
+ * 为什么值得换：右轴是输出速度（t/s），左轴若也是 t/s，双轴就变成
  * 同一量纲的两个维度（预填充 vs 解码），读者不用在两套单位之间换算。
  *
  * 代价与前提（必须在 UI 里说清楚）：
@@ -536,7 +536,7 @@ export function prefillTps(record) {
   return inputTokens / (ttft / 1000);
 }
 
-/** 所选模型是否具备计算 Prefill 吞吐的数据（protocol v2 + 有输入 token 数）。 */
+/** 所选模型是否具备计算填充速度的数据（protocol v2 + 有输入 token 数）。 */
 export function hasPrefillData(entries) {
   return entries.some((entry) => (entry.records || []).some((record) => prefillTps(record) !== null));
 }
@@ -618,7 +618,7 @@ export function compareOverlayPreset(entries, theme, options = {}) {
   const config = finalize(theme, { type: 'line', data: { labels, datasets } }, {
     x: categoryScale(theme, labels, '并发'),
     y: logScale(theme, {
-      title: '吞吐 (t/s，对数)',
+      title: '速度 (t/s，对数)',
     }),
   });
   return withHtmlLegend(config);

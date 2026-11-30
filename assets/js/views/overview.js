@@ -241,7 +241,7 @@ function kpiRow(ctx) {
         });
       })()}
       ${kpiCard({
-        label: 'Decode 吞吐',
+        label: '输出速度',
         value: decode === null ? '—' : fmtFixed(decode, 1),
         unit: decode === null ? '' : 't/s',
         hint: bestLink(best.decode, (v) => fmtTps(v)),
@@ -355,7 +355,7 @@ function columns() {
       },
     {
       key: 'decode',
-      label: 'Decode',
+      label: '输出速度',
       sortable: true,
       sortDefault: 'desc',
       sortValue: val((r) => Number(r.avg_output_speed_tps)),

@@ -34,19 +34,19 @@ function summaryMetrics() {
   const prefill = leftMetric() === 'prefill';
   const head = prefill
     ? [
-      { key: 'prefill_tps', label: 'Prefill 均值', unit: 'tps', better: 'higher' },
-      { key: 'prefill_tps_p95', label: 'Prefill（P95 延迟下界）', unit: 'tps', better: 'higher' },
+      { key: 'prefill_tps', label: '填充速度', unit: 'tps', better: 'higher' },
+      { key: 'prefill_tps_p95', label: '填充（P95 下界）', unit: 'tps', better: 'higher' },
       { key: 'input_tokens', label: '输入 token / 请求', unit: 'count' },
     ]
     : [
-      { key: 'avg_ttft_ms', label: 'TTFT 均值', unit: 'ms', better: 'lower' },
-      { key: 'p95_ttft_ms', label: 'TTFT P95', unit: 'ms', better: 'lower' },
+      { key: 'avg_ttft_ms', label: '首字延迟', unit: 'ms', better: 'lower' },
+      { key: 'p95_ttft_ms', label: '首字延迟 P95', unit: 'ms', better: 'lower' },
     ];
   return [
     ...head,
-    { key: 'avg_output_speed_tps', label: 'Decode 均值', unit: 'tps', better: 'higher' },
-    { key: 'p95_output_speed_tps', label: 'Decode P95', unit: 'tps', better: 'higher' },
-    { key: 'avg_tps', label: '聚合吞吐', unit: 'tps', better: 'higher' },
+    { key: 'avg_output_speed_tps', label: '输出速度', unit: 'tps', better: 'higher' },
+    { key: 'p95_output_speed_tps', label: '输出速度 P95', unit: 'tps', better: 'higher' },
+    { key: 'avg_tps', label: '聚合输出', unit: 'tps', better: 'higher' },
     { key: 'success_rate', label: '成功率', unit: 'pct', better: 'higher' },
     { key: 'requests', label: '请求数', unit: 'count' },
     { key: 'tokens', label: 'Token 总量', unit: 'tokens' },
@@ -66,7 +66,7 @@ function summaryMetrics() {
  *   Prefill  首 token 能力：prefill 越快分越高（TTFT 取对数）
  *   Decode   持续解码能力：首字之后的输出速度
  *   并发承载 稳定承载能力：成功率仍达标（≥95%）的最高并发级别
- *   综合吞吐 端到端产能：整体 token 吞吐（含排队与首字时间）
+ *   聚合输出 端到端产能：并发聚合后的总输出 t/s（含排队与首字时间）
  *   成功率   请求可靠性
  *
  * 归一化采用**固定锚点**而非所选模型间的 min/max。相对归一化会让
@@ -81,7 +81,7 @@ const CAPABILITIES = [
     label: 'Prefill',
     hint: '首 token 能力',
     formula: '各档 Prefill t/s 等权平均 ÷ 675 × 100，夹取 0–100',
-    // 左轴口径决定这个能力的原始值展示：TTFT 模式看延迟，Prefill 模式看吞吐。
+    // 左轴口径决定这个能力的原始值展示：TTFT 模式看延迟，Prefill 模式看速度。
     raw: (entry) => (leftMetric() === 'prefill'
       ? metricValue(entry.summary, 'prefill_tps')
       : entry.summary.avg_ttft_ms),
@@ -107,7 +107,7 @@ const CAPABILITIES = [
   },
   {
     key: 'throughput',
-    label: '综合吞吐',
+    label: '聚合输出',
     hint: '端到端产能',
     formula: '各档聚合 t/s 等权平均 ÷ 2119 × 100，夹取 0–100',
     raw: (entry) => entry.summary.avg_tps,
@@ -144,7 +144,7 @@ const clamp = (value, lo = 0, hi = 100) => Math.min(hi, Math.max(lo, value));
  *
  * 为什么用「所选模型间相对归一」而不是固定公式：
  *   原来的绝对公式在多模型同源场景下会全部撞顶——
- *     · 综合吞吐 50+50·log10(x/10)，x≈800 时得 145 分，三个模型都被夹到 100
+ *     · 聚合输出 50+50·log10(x/10)，x≈800 时得 145 分，三个模型都被夹到 100
  *     · 并发承载按"成功率≥95% 的最高并发"，若都撑到 c128 也都是 100
  *     · 成功率若都是 100%，轴同样没有信息量
  *   结果是 5 条轴里 3 条完全一样，雷达图 1/3 的面积在说废话。
@@ -160,7 +160,7 @@ const clamp = (value, lo = 0, hi = 100) => Math.min(hi, Math.max(lo, value));
  * 取值依据当前部署（单卡/小集群 + 512 token 输出）的实测区间：
  *   Prefill   数十 ~ 两百 t/s
  *   Decode    三十  ~ 五十 t/s
- *   聚合吞吐  数百  ~ 数千 t/s（随并发放大）
+ *   聚合输出  数百  ~ 数千 t/s（随并发放大）
  * 换到更大规模部署时可上调，否则会长期撞顶。
  */
 const CAPABILITY_SCALE = {
@@ -297,7 +297,7 @@ function buildEntries(ctx) {
  *  - prefill_tps_p95：用 P95 延迟反推的**下界**——P95 是慢请求，
  *    所以这是"最差那部分请求的预填充速度"，标注为下界而不是真分位数。
  */
-/** 单条记录 / 单个档位的 Prefill 吞吐：输入 token ÷ TTFT。 */
+/** 单条记录 / 单个档位的填充速度：输入 token ÷ TTFT。 */
 function prefillOf(record, ttftKey = 'avg_ttft_ms') {
   const input = Number(record && record.input_tokens);
   const ttft = Number(record && record[ttftKey]);
@@ -438,7 +438,7 @@ function concurrencyTable() {
         const record = entry.records.find((item) => item.concurrency === row.level);
         if (!record) return html`<span class="text-faint">—</span>`;
         // 左轴口径决定这里的第一行：TTFT 模式给延迟（ms），
-        // Prefill 模式给预填充吞吐（t/s）。第二行固定是 Decode，
+        // Prefill 模式给填充速度（t/s）。第二行固定是输出速度，
         // 保证任何模式下两个核心指标都在。
         const prefillMode = leftMetric() === 'prefill';
         const prefillValue = prefillOf(record);
@@ -448,11 +448,11 @@ function concurrencyTable() {
         const decodeTop = isTop(Number(record.avg_output_speed_tps), best.decode);
         const successTop = isTop(Number(record.success_rate), best.success);
 
-        // 左轴口径决定第一行：TTFT 模式给延迟（ms），Prefill 模式给吞吐（t/s）。
+        // 左轴口径决定第一行：TTFT 模式给延迟（ms），Prefill 模式给速度（t/s）。
         // 该档最优值加粗（Prefill/Decode/成功率都是越高越好）。
         const head = prefillMode
           ? html`<span class="metric-pair__row">
-              <span class="metric-pair__label">Prefill</span>
+              <span class="metric-pair__label">填充</span>
               <span class="metric-pair__value${prefillTop ? ' is-best' : ''}">${prefillValue === null ? html`<span class="text-faint">—</span>` : tpsValue(prefillValue)}</span>
             </span>`
           : html`<span class="metric-pair__row">
@@ -462,7 +462,7 @@ function concurrencyTable() {
         return html`<span class="metric-pair">
           ${head}
           <span class="metric-pair__row">
-            <span class="metric-pair__label">Decode</span>
+            <span class="metric-pair__label">输出</span>
             <span class="metric-pair__value${decodeTop ? ' is-best' : ''}">${tpsValue(record.avg_output_speed_tps)}</span>
           </span>
           <span class="metric-pair__row">
@@ -489,7 +489,7 @@ function radarData() {
   // 与「能力评分与算法」表使用**同一套绝对分**。
   //
   // 之前雷达用「所选模型间相对归一」，导致同一指标在雷达和表格里是两个数
-  // （如 xk-lead 综合吞吐：雷达 100 分、表格 87 分），读者无法对照。
+  // （如 xk-lead 聚合输出：雷达 100 分、表格 87 分），读者无法对照。
   // 现在统一为绝对分：一处计算、两处展示。撞顶问题改由参考值标定解决。
   const series = entries.map((entry) => ({
     label: entry.model,
@@ -574,15 +574,15 @@ function leftMetric() {
 
 function overlayTitle() {
   return leftMetric() === 'prefill'
-    ? 'Prefill 与 Decode 吞吐叠加'
-    : 'TTFT 与 Decode 输出速度叠加';
+    ? '填充速度与输出速度叠加'
+    : '首字延迟与输出速度叠加';
 }
 
 function overlaySubtitle() {
   if (leftMetric() === 'prefill') {
-    return '实线 = Prefill 有效吞吐（输入 token ÷ TTFT）· 虚线 = Decode · 统一 t/s，对数刻度 · 均含排队与网络时间';
+    return '实线 = 填充速度（输入 token ÷ TTFT）· 虚线 = 输出速度 · 统一 t/s，对数刻度 · 均含排队与网络时间';
   }
-  return '实线 = TTFT（左轴 ms，越低越好）· 虚线 = Decode（右轴 t/s）· 该日期为 protocol v1 记录，无输入 token 数，无法换算 Prefill 吞吐';
+  return '实线 = 首字延迟（左轴 ms，越低越好）· 虚线 = 输出速度（右轴 t/s）· 该日期为 protocol v1 记录，无输入 token 数，无法换算填充速度';
 }
 
 /**
@@ -639,7 +639,7 @@ function resultsBody(ctx) {
         id: 'compare-overlay',
         title: overlayTitle(),
         subtitle: overlaySubtitle(),
-        ariaLabel: '所选模型预填充与解码吞吐随并发变化叠加图',
+        ariaLabel: '所选模型的填充速度与输出速度随并发变化叠加图',
         wide: true,
         filename: `compare-overlay-${currentDate}.png`,
       })}
@@ -656,7 +656,7 @@ function resultsBody(ctx) {
       ${chartCard({
         id: 'compare-radar',
         title: '能力雷达',
-        subtitle: 'Prefill / Decode / 并发承载 / 综合吞吐 / 成功率 · 0–100 分制，与下方表格同一套分数',
+        subtitle: '填充速度 / 输出速度 / 并发承载 / 聚合输出 / 成功率 · 0–100 分制，与下方表格同一套分数',
         ariaLabel: '所选模型五项能力得分雷达图',
         filename: `compare-radar-${currentDate}.png`,
       })}
@@ -690,8 +690,8 @@ function resultsBody(ctx) {
         <div class="card__titles">
           <h2 class="card__title">各并发明细</h2>
           <p class="card__sub">${leftMetric() === 'prefill'
-            ? '每个并发档位列出 Prefill 吞吐（t/s）、Decode 输出速度（t/s）与成功率'
-            : '每个并发档位列出 TTFT（ms）、Decode 输出速度（t/s）与成功率'} · <strong>加粗</strong> = 该档最优（TTFT 最低，其余最高）</p>
+            ? '每个并发档位列出填充速度（t/s）、输出速度（t/s）与成功率'
+            : '每个并发档位列出首字延迟（ms）、输出速度（t/s）与成功率'} · <strong>加粗</strong> = 该档最优（TTFT 最低，其余最高）</p>
         </div>
       </div>
       <div class="card__body card__body--flush" data-compare-levels>${concurrencyTable()}</div>
@@ -784,7 +784,7 @@ export function render(ctx) {
       ${viewHead({
         title: html`多模型对比`,
         badge: html`<span class="badge badge--outline">${fmtDateLabel(currentDate)}</span>`,
-        sub: ['勾选 2–6 个模型，对比预填充与解码吞吐随并发的表现，并按能力维度看综合实力'],
+        sub: ['勾选 2–6 个模型，对比填充速度与输出速度随并发的表现，并按能力维度看综合实力'],
       })}
       ${controls(ctx)}
       <div data-compare-body>${resultsBody(ctx)}</div>
