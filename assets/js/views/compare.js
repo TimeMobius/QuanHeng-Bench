@@ -389,15 +389,18 @@ function bestByLevel() {
     const recs = entries
       .map((entry) => entry.records.find((r) => r.concurrency === level))
       .filter(Boolean);
-    const pick = (fn) => {
+    const pick = (fn, dir = 'max') => {
       const vals = recs.map(fn).filter((v) => Number.isFinite(v) && v > 0);
       if (!vals.length) return null;
       const max = Math.max(...vals);
       const min = Math.min(...vals);
       // 全相同则无"最优"可言
-      return max === min ? null : max;
+      if (max === min) return null;
+      return dir === 'min' ? min : max;
     };
     map.set(level, {
+      // TTFT 越低越好，取每档最小值；其余三项越高越好。
+      ttft: pick((r) => Number(r.avg_ttft_ms), 'min'),
       prefill: pick((r) => prefillOf(r)),
       decode: pick((r) => Number(r.avg_output_speed_tps)),
       success: pick((r) => Number(r.success_rate)),
@@ -439,6 +442,7 @@ function concurrencyTable() {
         const prefillMode = leftMetric() === 'prefill';
         const prefillValue = prefillOf(record);
         const best = bestByLevel().get(row.level) || {};
+        const ttftTop = isTop(Number(record.avg_ttft_ms), best.ttft);
         const prefillTop = isTop(prefillValue, best.prefill);
         const decodeTop = isTop(Number(record.avg_output_speed_tps), best.decode);
         const successTop = isTop(Number(record.success_rate), best.success);
@@ -452,7 +456,7 @@ function concurrencyTable() {
             </span>`
           : html`<span class="metric-pair__row">
               <span class="metric-pair__label">TTFT</span>
-              <span class="metric-pair__value">${msValue(record.avg_ttft_ms)}</span>
+              <span class="metric-pair__value${ttftTop ? ' is-best' : ''}">${msValue(record.avg_ttft_ms)}</span>
             </span>`;
         return html`<span class="metric-pair">
           ${head}
@@ -709,7 +713,7 @@ function resultsBody(ctx) {
           <h2 class="card__title">各并发明细</h2>
           <p class="card__sub">${leftMetric() === 'prefill'
             ? '每个并发档位列出 Prefill 吞吐（t/s）、Decode 输出速度（t/s）与成功率'
-            : '每个并发档位列出 TTFT（ms）、Decode 输出速度（t/s）与成功率'} · <strong>加粗</strong> = 该档最优</p>
+            : '每个并发档位列出 TTFT（ms）、Decode 输出速度（t/s）与成功率'} · <strong>加粗</strong> = 该档最优（TTFT 最低，其余最高）</p>
         </div>
       </div>
       <div class="card__body card__body--flush" data-compare-levels>${concurrencyTable()}</div>
