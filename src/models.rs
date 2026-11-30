@@ -344,7 +344,6 @@ impl Summary {
             .iter()
             .map(|r| r.input_tokens.max(1.0) * r.request_count as f64)
             .sum();
-        let total_output_tokens: f64 = records.iter().map(|r| r.total_tokens as f64).sum();
 
         let ttft_by_input = if total_input_tokens > 0.0 {
             Some(
