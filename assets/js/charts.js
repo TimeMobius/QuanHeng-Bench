@@ -596,16 +596,75 @@ export function compareOverlayPreset(entries, theme, options = {}) {
  * 对比叠加图里同一模型有两条线：Prefill 实线、Decode 虚线，颜色相同、线型不同。
  * 默认的 usePointStyle 会把两者都画成同色圆点，读者无法区分——图例失去意义。
  */
+/**
+ * 图例改成「画一条真正的线段」，而不是默认的圆点或曲线样本。
+ *
+ * 背景：默认 usePointStyle 会把同一模型的两条线画成两个同色圆点，读者
+ * 分不清实线是 Prefill、虚线是 Decode。而 usePointStyle:false + 矮 box
+ * 会让 Chart.js 按数据集的 tension=0.32 绘制样本，虚线就变成了波浪线。
+ *
+ * Chart.js 4.x 的 `pointStyle: 'line'` 依赖 LineElement 注册，内嵌的 UMD
+ * 构建里不保证可用，所以这里直接用 generateLabels 定制：把每条数据集
+ * 描述成「一条从 x 到 x+width 的直线 + 该数据集的 borderDash」。
+ */
 function withLineLegend(config) {
-  const labels = config && config.options && config.options.plugins
-    && config.options.plugins.legend && config.options.plugins.legend.labels;
-  if (labels) {
-    labels.usePointStyle = false;
-    labels.boxWidth = 22;
-    labels.boxHeight = 2;
-    labels.padding = 12;
-  }
+  if (!config || !config.options || !config.options.plugins) return config;
+  const legend = config.options.plugins.legend || (config.options.plugins.legend = {});
+  const labels = legend.labels || (legend.labels = {});
+
+  labels.usePointStyle = false;
+  labels.boxWidth = 26;
+  labels.boxHeight = 2;
+  labels.padding = 12;
+
+  const original = legend.generateLabels;
+  legend.generateLabels = function generateLabels(chart) {
+    const items = original ? original.call(this, chart) : [];
+    // 只对折线数据集生效：把 fillStyle 换成描边色，并带上 dash 信息，
+    // 由下面的 afterDraw 钩子负责真正画出线段。
+    return items.map((item, index) => {
+      const dataset = chart.data.datasets[index] || {};
+      return {
+        ...item,
+        _dash: dataset.borderDash || [],
+        _color: dataset.borderColor,
+        pointStyle: 'line',
+      };
+    });
+  };
+
+  // 用插件在每条图例项的位置画线段（覆盖 Chart.js 默认的方块/圆点）
+  config.plugins = (config.plugins || []).concat([lineLegendPlugin()]);
   return config;
+}
+
+/** 在图例项位置绘制直线段，支持虚线。 */
+function lineLegendPlugin() {
+  return {
+    id: 'lineLegend',
+    afterDraw(chart) {
+      const legend = chart.legend;
+      if (!legend || !legend.legendItems) return;
+      const ctx = chart.ctx;
+      ctx.save();
+      legend.legendItems.forEach((item) => {
+        const dash = item._dash || [];
+        const color = item._color || item.fillStyle;
+        if (!color) return;
+        const x = item.left;
+        const y = item.top + item.height / 2;
+        const width = item.width || 26;
+        ctx.beginPath();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = color;
+        ctx.setLineDash(dash);
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + width, y);
+        ctx.stroke();
+      });
+      ctx.restore();
+    },
+  };
 }
 
 /** 左轴用 TTFT 时的双轴版本（两种量纲 ms 与 t/s，必须分开画）。 */
