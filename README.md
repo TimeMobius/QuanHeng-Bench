@@ -62,7 +62,7 @@ running next to a gateway to answer "which backend regressed this week".
 docker run -d --name quanheng-bench -p 3000:3000 \
   -v "$PWD/data:/app/data" \
   -e BASE_URL=http://192.0.2.10:8000 \
-  quanheng-bench:v0.3.0-amd64
+  quanheng-bench:v0.4.0-amd64
 ```
 
 Open <http://localhost:3000> and press **运行测试** — no login, no token.
@@ -89,18 +89,39 @@ Templates are compiled in.
 | **Throughput** | completion tokens ÷ total time: what the client actually perceives |
 | **P50 / P95 / P99 TTFT** | linear-interpolated percentiles over successful requests in that level |
 | **Success rate** | successful ÷ attempted, with failures broken down by error signature |
-| **Merged records** | if `TEST_RUNS > 1`, counts/tokens/duration are summed and latency is weighted by successful requests |
+| **Prefill speed** | prompt tokens ÷ TTFT (t/s): prefill bandwidth with the input length divided out |
+| **Decode P50 / P95 / P99** | same percentiles over per-request decode speed (same request set as the mean) |
+| **Saturation ratio** | measured wall clock ÷ (waves × single-request time); ≈1 means truly parallel, >1.2 means queued |
+| **Merged records** | if `TEST_RUNS > 1`, each level is averaged **per level, equally weighted** |
 
 Each row is one `(date, model, concurrency)`. Requests per level are
-`max(3× / 2× / 1× concurrency, REQUESTS_PER_LEVEL)`, so low levels get a real sample size.
+`max(≤4:3× / ≤16:2× / >16:1× concurrency, REQUESTS_PER_LEVEL)`, so low levels get a real sample size.
+
+### Two ways to read the first-token stage
+
+`TTFT` and `Prefill speed` describe the same phase from opposite sides:
+
+| | TTFT | Prefill speed |
+|---|---|---|
+| Unit | ms | t/s |
+| Formula | time to first token | prompt tokens ÷ TTFT |
+| Input-length dependent | **yes** — a longer prompt is always slower | no — divided out |
+| Cross-length comparison | not meaningful | meaningful within one order of magnitude |
+
+A global switch in the header toggles the whole dashboard between them; all four
+views (overview / model / compare / trend) follow it, so the same page never shows
+both a latency and a speed for the same stage.
+
+> Prefill speed still contains a length-independent fixed cost (network, TLS, queueing),
+> so it under-reports for short prompts. Compare models measured at similar input lengths.
 
 ## Dashboard
 
 | View | What it is for |
 |---|---|
-| **概览 Overview** | KPI cards, best/worst model, per-model status, TTFT ranking |
-| **模型 Model** | full table (requests, errors, TTFT, percentiles, speeds, tokens, success), 4 charts, CSV export, re-test one model |
-| **对比 Compare** | overlay 2–6 models on TTFT/TPS, normalised radar, side-by-side table |
+| **概览 Overview** | KPIs for one chosen concurrency level, per-model table (best value highlighted) |
+| **模型 Model** | full table (requests, errors, first-token metric, decode percentiles, tokens, success), charts, CSV export, re-test one model |
+| **对比 Compare** | overlay 2–6 models, capability radar, absolute-score table, per-level table with per-row best marked |
 | **趋势 Trend** | any metric over 7/30/all days, optionally pinned to one concurrency |
 | **运行记录 Runs** | run log, live per-model progress, cancel, auto-refresh |
 
@@ -180,23 +201,23 @@ curl -s $B/api/status | jq '{running, progress}'
 **Pull from GitHub Container Registry** (multi-arch manifest — `docker` picks the right one):
 
 ```bash
-docker pull ghcr.io/timemobius/quanheng-bench:v0.3.0
+docker pull ghcr.io/timemobius/quanheng-bench:v0.4.0
 docker run -d --name quanheng-bench -p 3000:3000 -v "$PWD/data:/app/data" \
-  -e BASE_URL=http://192.0.2.10:8000 ghcr.io/timemobius/quanheng-bench:v0.3.0
+  -e BASE_URL=http://192.0.2.10:8000 ghcr.io/timemobius/quanheng-bench:v0.4.0
 ```
 
 **Or load an offline tarball** — releases also ship two single-arch tarballs with distinct
 tags, so both can be loaded on the same Docker host:
 
 ```bash
-docker load -i quanheng-bench-v0.3.0-amd64.tar.gz   # -> quanheng-bench:v0.3.0-amd64
-docker load -i quanheng-bench-v0.3.0-arm64.tar.gz
+docker load -i quanheng-bench-v0.4.0-amd64.tar.gz   # -> quanheng-bench:v0.4.0-amd64
+docker load -i quanheng-bench-v0.4.0-arm64.tar.gz
 ```
 
 Build them yourself — **no QEMU/binfmt required**:
 
 ```bash
-./build.sh -v v0.3.0 -o ./dist      # amd64 + arm64
+./build.sh -v v0.4.0 -o ./dist      # amd64 + arm64
 ./build.sh -p linux/amd64 -o ./dist # one platform
 ```
 
@@ -212,7 +233,7 @@ QuanHeng-Bench is a sidecar, not a router plugin. A typical deployment with an L
 ```yaml
 services:
   quanheng-bench:
-    image: quanheng-bench:v0.3.0-amd64
+    image: quanheng-bench:v0.4.0-amd64
     network_mode: host          # or join the gateway's compose network
     volumes: ["./quanheng-bench-data:/app/data"]
     environment:
@@ -297,7 +318,7 @@ QuanHeng-Bench 是一个**单二进制、零依赖**的 OpenAI 兼容推理压�
 docker run -d --name quanheng-bench -p 3000:3000 \
   -v "$PWD/data:/app/data" \
   -e BASE_URL=http://192.0.2.10:8000 \
-  quanheng-bench:v0.3.0-amd64
+  quanheng-bench:v0.4.0-amd64
 ```
 
 `BASE_URL` 不要带 `/v1`。服务默认**无鉴权**（API 可直接 curl 调用），请只监听内网或置于反向代理之后。
