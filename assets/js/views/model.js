@@ -68,7 +68,7 @@ function columns() {
     tokenMetric() === 'prefill'
       ? {
         key: 'prefill',
-        label: '填充速度',
+        label: '填充速度 · 均值 / P95',
         sortable: true,
         sortDefault: 'desc',
         sortValue: (r) => {
@@ -80,15 +80,28 @@ function columns() {
           if (!(input > 0) || !(record.avg_ttft_ms > 0)) {
             return html`<span class="text-faint">—</span>`;
           }
-          return tpsValue(input / (record.avg_ttft_ms / 1000), 'is-good');
+          // P95 慢速 = 输入 token ÷ P95 延迟。TTFT 与速度严格成反比，
+          // 所以 P95 延迟（最长）换算出来正是 P95 速度（最慢），两者同源。
+          const slow = record.p95_ttft_ms > 0 ? input / (record.p95_ttft_ms / 1000) : null;
+          return html`<span class="metric-pair">
+            <span class="metric-pair__row">
+              <span class="metric-pair__label">均值</span>
+              <span class="metric-pair__value">${tpsValue(input / (record.avg_ttft_ms / 1000), 'is-good')}</span>
+            </span>
+            <span class="metric-pair__row">
+              <span class="metric-pair__label">P95</span>
+              <span class="metric-pair__value">${slow === null ? html`<span class="text-faint">—</span>` : tpsValue(slow)}</span>
+            </span>
+          </span>`;
         },
         cellTitle: (record) => {
           const input = Number(record.input_tokens);
           if (!(input > 0) || !(record.avg_ttft_ms > 0)) {
             return '该行无输入 token 数（protocol v1），无法换算填充速度';
           }
-          return `输入 ${fmtInt(input)} tok ÷ TTFT ${fmtMsExact(record.avg_ttft_ms)}\n` +
-            `按 P95 延迟换算的下界 ${fmtTps(input / (record.p95_ttft_ms / 1000))}`;
+          return `输入 ${fmtInt(input)} tok\n` +
+            `均值 = ${fmtInt(input)} ÷ ${fmtMsExact(record.avg_ttft_ms)} = ${fmtTps(input / (record.avg_ttft_ms / 1000))}\n` +
+            `P95  = ${fmtInt(input)} ÷ ${fmtMsExact(record.p95_ttft_ms)} = ${fmtTps(input / (record.p95_ttft_ms / 1000))}`;
         },
       }
       : {
@@ -287,6 +300,11 @@ function summaryChips(model) {
   const ttft = msParts(pick('avg_ttft_ms'));
   const p95 = msParts(pick('p95_ttft_ms'));
   const prefillTps = pick('prefill_tps');
+  // P95 填充速度 = 输入 token ÷ P95 延迟（与 TTFT 反比，故为最慢那档）。
+  // 用该模型自己的 summary，不是页面级的 dashboard.summary。
+  const inputAvg = Number(pick('input_tokens'));
+  const p95Ttft = Number(pick('p95_ttft_ms'));
+  const prefillSlow = (inputAvg > 0 && p95Ttft > 0) ? inputAvg / (p95Ttft / 1000) : null;
   const tokens = tokenParts(pick('tokens'));
   const success = pick('success_rate');
   const outputSpeed = pick('avg_output_speed_tps');
@@ -298,7 +316,7 @@ function summaryChips(model) {
         ? statChip('填充速度', prefillTps === null ? '—' : fmtFixed(prefillTps, 1), prefillTps === null ? '' : 't/s', hasData)
         : statChip('首字延迟', ttft.value, ttft.unit, hasData)}
       ${tokenMetric() === 'prefill'
-        ? ''
+        ? statChip('填充 P95', prefillSlow === null ? '—' : fmtFixed(prefillSlow, 1), prefillSlow === null ? '' : 't/s')
         : statChip('首字 P95', p95.value, p95.unit)}
       ${statChip('输出速度', outputSpeed === null ? '—' : fmtFixed(outputSpeed, 1), outputSpeed === null ? '' : 't/s')}
       ${statChip('输出 P95', decodeP95 === null ? '—' : fmtFixed(decodeP95, 1), decodeP95 === null ? '' : 't/s')}

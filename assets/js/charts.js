@@ -365,6 +365,11 @@ export function prefillPreset(rows, theme) {
     if (!(input > 0) || !(r.avg_ttft_ms > 0)) return null;
     return input / (r.avg_ttft_ms / 1000);
   };
+  const slow = (r) => {
+    const input = Number(r.input_tokens);
+    if (!(input > 0) || !(r.p95_ttft_ms > 0)) return null;
+    return input / (r.p95_ttft_ms / 1000);
+  };
   const labels = rows.map((r) => fmtConcurrency(r.concurrency));
   return finalize(theme, {
     type: 'line',
@@ -372,11 +377,20 @@ export function prefillPreset(rows, theme) {
       labels,
       datasets: [
         lineDataset({
-          label: '填充速度 (t/s)',
+          label: '填充速度均值 (t/s)',
           data: rows.map(value),
           color: colorFor(theme, 0),
           fill: true,
           unit: 'tps',
+        }),
+        // P95：输入 token ÷ P95 延迟。与均值线同源、方向一致
+        lineDataset({
+          label: 'P95（最慢那档）',
+          data: rows.map(slow),
+          color: colorFor(theme, 2),
+          dash: [6, 3],
+          unit: 'tps',
+          showPoints: false,
         }),
       ],
     },

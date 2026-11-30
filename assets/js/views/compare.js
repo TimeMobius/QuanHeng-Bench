@@ -35,7 +35,7 @@ function summaryMetrics() {
   const head = prefill
     ? [
       { key: 'prefill_tps', label: '填充速度', unit: 'tps', better: 'higher' },
-      { key: 'prefill_tps_p95', label: '填充（P95 下界）', unit: 'tps', better: 'higher' },
+      { key: 'prefill_tps_p95', label: '填充速度 P95', unit: 'tps', better: 'higher' },
       { key: 'input_tokens', label: '输入 token / 请求', unit: 'count' },
     ]
     : [
@@ -297,6 +297,14 @@ function buildEntries(ctx) {
  *  - prefill_tps_p95：用 P95 延迟反推的**下界**——P95 是慢请求，
  *    所以这是"最差那部分请求的预填充速度"，标注为下界而不是真分位数。
  */
+/** 单档位的「P95 填充速度」= 输入 token ÷ P95 延迟（与 TTFT 反比，故是最慢那档）。 */
+function prefillSlowOf(record) {
+  const input = Number(record && record.input_tokens);
+  const p95 = Number(record && record.p95_ttft_ms);
+  if (!(input > 0) || !(p95 > 0)) return null;
+  return input / (p95 / 1000);
+}
+
 /** 单条记录 / 单个档位的填充速度：输入 token ÷ TTFT。 */
 function prefillOf(record, ttftKey = 'avg_ttft_ms') {
   const input = Number(record && record.input_tokens);
@@ -454,6 +462,10 @@ function concurrencyTable() {
           ? html`<span class="metric-pair__row">
               <span class="metric-pair__label">填充</span>
               <span class="metric-pair__value${prefillTop ? ' is-best' : ''}">${prefillValue === null ? html`<span class="text-faint">—</span>` : tpsValue(prefillValue)}</span>
+            </span>
+            <span class="metric-pair__row">
+              <span class="metric-pair__label">P95</span>
+              <span class="metric-pair__value">${prefillSlowOf(record) === null ? html`<span class="text-faint">—</span>` : tpsValue(prefillSlowOf(record))}</span>
             </span>`
           : html`<span class="metric-pair__row">
               <span class="metric-pair__label">TTFT</span>

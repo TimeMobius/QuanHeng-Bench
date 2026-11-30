@@ -225,7 +225,7 @@ function kpiRow(ctx) {
         const metric = tokenMetric();
         if (metric === 'prefill') {
           return kpiCard({
-            label: '填充速度',
+            label: '填充速度 · 均值/P95',
             value: prefill === null ? '—' : fmtFixed(prefill, 1),
             unit: prefill === null ? '' : 't/s',
             accent: Boolean(agg),
@@ -332,7 +332,7 @@ function columns() {
     tokenMetric() === 'prefill'
       ? {
         key: 'prefill',
-        label: '填充速度',
+        label: '填充速度 · 均值/P95',
         sortable: true,
         sortDefault: 'desc',
         sortValue: val((r) => (Number(r.input_tokens) > 0 && Number(r.avg_ttft_ms) > 0
@@ -342,7 +342,18 @@ function columns() {
           if (!r || !(Number(r.input_tokens) > 0) || !(Number(r.avg_ttft_ms) > 0)) {
             return html`<span class="text-faint">—</span>`;
           }
-          return tpsValue(Number(r.input_tokens) / (Number(r.avg_ttft_ms) / 1000));
+          const input = Number(r.input_tokens);
+          const slow = Number(r.p95_ttft_ms) > 0 ? input / (Number(r.p95_ttft_ms) / 1000) : null;
+          return html`<span class="metric-pair">
+            <span class="metric-pair__row">
+              <span class="metric-pair__label">均值</span>
+              <span class="metric-pair__value">${tpsValue(input / (Number(r.avg_ttft_ms) / 1000))}</span>
+            </span>
+            <span class="metric-pair__row">
+              <span class="metric-pair__label">P95</span>
+              <span class="metric-pair__value">${slow === null ? html`<span class="text-faint">—</span>` : tpsValue(slow)}</span>
+            </span>
+          </span>`;
         },
       }
       : {
