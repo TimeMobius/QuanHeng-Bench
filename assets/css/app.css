@@ -508,6 +508,34 @@ code { font-family: var(--font-mono); font-size: 0.92em; }
 .token-io__item { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text-muted); }
 .token-io__item:first-child { color: var(--text-faint); }
 
+/* 叠加图的 HTML 图例：用真实线段区分实线/虚线 */
+.chart-legend-host { grid-column: 1 / -1; }
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 22px;
+  margin: -4px 0 14px;
+  padding: 0 4px;
+}
+.chart-legend__group {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--bg-elev);
+}
+.chart-legend__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.chart-legend__swatch { flex: 0 0 auto; overflow: visible; }
+
 /* 概览：并发档位选择器（每个指标都绑定到所选档位） */
 .level-picker {
   display: flex;

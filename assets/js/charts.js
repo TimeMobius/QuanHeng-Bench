@@ -587,7 +587,7 @@ export function compareOverlayPreset(entries, theme, options = {}) {
       title: '吞吐 (t/s，对数)',
     }),
   });
-  return withLineLegend(config);
+  return withHtmlLegend(config);
 }
 
 /**
@@ -607,64 +607,19 @@ export function compareOverlayPreset(entries, theme, options = {}) {
  * 构建里不保证可用，所以这里直接用 generateLabels 定制：把每条数据集
  * 描述成「一条从 x 到 x+width 的直线 + 该数据集的 borderDash」。
  */
-function withLineLegend(config) {
+/**
+ * 叠加图关闭 canvas 图例，改由 HTML 渲染。
+ *
+ * 为什么不用 Chart.js 的图例：同一模型两条线要区分「实线/虚线」，而
+ * Chart.js 的图例样本是按数据集 tension(0.32) 画曲线，虚线就成波浪；
+ * 试过 pointStyle:'line'（依赖 LineElement 注册，UMD 里不可靠）、
+ * 自定义 generateLabels + afterDraw 插件（自定义字段被内部丢弃、
+ * 位置字段不可靠）。HTML 图例是唯一稳定可控的做法。
+ */
+function withHtmlLegend(config) {
   if (!config || !config.options || !config.options.plugins) return config;
-  const legend = config.options.plugins.legend || (config.options.plugins.legend = {});
-  const labels = legend.labels || (legend.labels = {});
-
-  labels.usePointStyle = false;
-  labels.boxWidth = 26;
-  labels.boxHeight = 2;
-  labels.padding = 12;
-
-  const original = legend.generateLabels;
-  legend.generateLabels = function generateLabels(chart) {
-    const items = original ? original.call(this, chart) : [];
-    // 只对折线数据集生效：把 fillStyle 换成描边色，并带上 dash 信息，
-    // 由下面的 afterDraw 钩子负责真正画出线段。
-    return items.map((item, index) => {
-      const dataset = chart.data.datasets[index] || {};
-      return {
-        ...item,
-        _dash: dataset.borderDash || [],
-        _color: dataset.borderColor,
-        pointStyle: 'line',
-      };
-    });
-  };
-
-  // 用插件在每条图例项的位置画线段（覆盖 Chart.js 默认的方块/圆点）
-  config.plugins = (config.plugins || []).concat([lineLegendPlugin()]);
+  config.options.plugins.legend = { display: false };
   return config;
-}
-
-/** 在图例项位置绘制直线段，支持虚线。 */
-function lineLegendPlugin() {
-  return {
-    id: 'lineLegend',
-    afterDraw(chart) {
-      const legend = chart.legend;
-      if (!legend || !legend.legendItems) return;
-      const ctx = chart.ctx;
-      ctx.save();
-      legend.legendItems.forEach((item) => {
-        const dash = item._dash || [];
-        const color = item._color || item.fillStyle;
-        if (!color) return;
-        const x = item.left;
-        const y = item.top + item.height / 2;
-        const width = item.width || 26;
-        ctx.beginPath();
-        ctx.lineWidth = 2;
-        ctx.strokeStyle = color;
-        ctx.setLineDash(dash);
-        ctx.moveTo(x, y);
-        ctx.lineTo(x + width, y);
-        ctx.stroke();
-      });
-      ctx.restore();
-    },
-  };
 }
 
 /** 左轴用 TTFT 时的双轴版本（两种量纲 ms 与 t/s，必须分开画）。 */
@@ -685,7 +640,7 @@ function ttftOverlay(theme, labels, datasets, ttftValues) {
     y: leftAxis,
     y1: rightAxis,
   });
-  return withLineLegend(config);
+  return withHtmlLegend(config);
 }
 
 /** 对比：成功率（0–100）多模型叠加。 */

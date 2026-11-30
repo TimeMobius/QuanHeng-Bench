@@ -187,6 +187,10 @@ let selection = [];
 let entries = [];
 let currentDate = '';
 let currentRoute = null;
+
+/** 与 charts.js 的 colorFor 前 6 色对齐，供 HTML 图例使用。 */
+const LEGEND_COLORS = ['#5b6abf', '#2f9e8f', '#c8822a', '#a34a8a', '#4a8fb8', '#b85850'];
+
 let popover = null;
 
 function modelsWithData(ctx) {
@@ -479,6 +483,39 @@ function overlaySubtitle() {
   return '实线 = TTFT（左轴 ms，越低越好）· 虚线 = Decode（右轴 t/s）· 该日期为 protocol v1 记录，无输入 token 数，无法换算 Prefill 吞吐';
 }
 
+/**
+ * 叠加图的 HTML 图例。
+ *
+ * 每条数据集画一段真实的线段（实线/虚线），颜色对应模型。
+ * 不用 canvas 图例是因为 Chart.js 会按曲线张力绘制样本，虚线会变波浪。
+ */
+function overlayLegend() {
+  if (!entries.length) return raw('');
+  const prefillMode = leftMetric() === 'prefill';
+  return html`
+    <div class="chart-legend" role="list">
+      ${entries.map((entry, index) => html`
+        <span class="chart-legend__group" role="listitem">
+          <span class="chart-legend__item">
+            <svg class="chart-legend__swatch" viewBox="0 0 26 8" width="26" height="8" aria-hidden="true">
+              <line x1="0" y1="4" x2="26" y2="4" stroke-width="2"
+                    stroke="var(--legend-${index}, currentColor)" />
+            </svg>
+            <span>${entry.model} · ${prefillMode ? 'Prefill' : 'TTFT'}</span>
+          </span>
+          <span class="chart-legend__item">
+            <svg class="chart-legend__swatch" viewBox="0 0 26 8" width="26" height="8" aria-hidden="true">
+              <line x1="0" y1="4" x2="26" y2="4" stroke-width="2" stroke-dasharray="5 4"
+                    stroke="var(--legend-${index}, currentColor)" />
+            </svg>
+            <span>${entry.model} · Decode</span>
+          </span>
+        </span>
+      `)}
+    </div>
+  `;
+}
+
 function resultsBody(ctx) {
   if (entries.length < 2) {
     return html`
@@ -506,6 +543,9 @@ function resultsBody(ctx) {
         wide: true,
         filename: `compare-overlay-${currentDate}.png`,
       })}
+      <div class="chart-legend-host" style="${entries.map((_, i) => `--legend-${i}:${LEGEND_COLORS[i % LEGEND_COLORS.length]}`).join(';')}">
+        ${overlayLegend()}
+      </div>
       ${chartCard({
         id: 'compare-success',
         title: '成功率对比',
