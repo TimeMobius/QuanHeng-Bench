@@ -79,7 +79,7 @@ const CAPABILITIES = [
     key: 'prefill',
     label: 'Prefill',
     hint: '首 token 能力',
-    formula: '100 − 40·log10(TTFT / 100ms)，夹取 0–100',
+    formula: '50 + 50·log10(Prefill t/s / 50)，夹取 0–100',
     // 左轴口径决定这个能力的原始值展示：TTFT 模式看延迟，Prefill 模式看吞吐。
     raw: (entry) => (leftMetric() === 'prefill'
       ? metricValue(entry.summary, 'prefill_tps')
@@ -108,7 +108,7 @@ const CAPABILITIES = [
     key: 'throughput',
     label: '综合吞吐',
     hint: '端到端产能',
-    formula: '50 + 50·log10(整体 TPS / 10)，夹取 0–100',
+    formula: '50 + 50·log10(聚合 TPS / 100)，夹取 0–100',
     raw: (entry) => entry.summary.avg_tps,
     rawText: (value) => (Number.isFinite(value) ? fmtTps(value) : '—'),
   },
@@ -138,41 +138,86 @@ function stableConcurrency(entry) {
 
 const clamp = (value, lo = 0, hi = 100) => Math.min(hi, Math.max(lo, value));
 
-/** 能力 → 0–100 分（固定锚点，见 CAPABILITIES 注释）。 */
-function capabilityScore(key, entry) {
+/**
+ * 能力 → 0–100 分。
+ *
+ * 为什么用「所选模型间相对归一」而不是固定公式：
+ *   原来的绝对公式在多模型同源场景下会全部撞顶——
+ *     · 综合吞吐 50+50·log10(x/10)，x≈800 时得 145 分，三个模型都被夹到 100
+ *     · 并发承载按"成功率≥95% 的最高并发"，若都撑到 c128 也都是 100
+ *     · 成功率若都是 100%，轴同样没有信息量
+ *   结果是 5 条轴里 3 条完全一样，雷达图 1/3 的面积在说废话。
+ *
+ * 雷达图的用途是「在这批模型里谁强谁弱」，所以按本次所选模型的实际分布归一
+ * （最好 = 100，最差 = 20，留出可辨识的距离；全同则一律 100）。
+ * 绝对分请以同页的「能力评分与算法」表为准。
+ */
+const RADAR_FLOOR = 20;
+
+function capabilityScore(key, entry, ctxScores = null) {
+  const raw = rawCapability(key, entry);
+  // 无 ctxScores 时退化为绝对分（供能力表使用）
+  if (raw === null) return null;
+  if (!ctxScores) {
+    switch (key) {
+      // Prefill 的 raw 是**吞吐**（输入 token ÷ TTFT，t/s），越高越好。
+      // 之前误用了 TTFT 的公式（100 − 40·log10），导致吞吐最高反而得分最低。
+      case 'prefill': return clamp(50 + 50 * Math.log10(raw / 50));
+      case 'decode': return clamp(50 + 50 * Math.log10(raw / 10));
+      // 聚合吞吐的量级在数百到数千 t/s（128 并发 × 单请求速度），
+      // 用 10 作基准会算出 145+ 分全部撞顶。基准改到 100 t/s。
+      case 'throughput': return clamp(50 + 50 * Math.log10(raw / 100));
+      case 'success': return clamp(raw);
+      case 'concurrency': {
+        const ceiling = concurrencyCeiling();
+        if (!ceiling) return null;
+        return clamp((100 * Math.log2(raw)) / Math.log2(ceiling));
+      }
+      default: return null;
+    }
+  }
+  // 相对归一：全部所选模型的该项原始值 → 20..100
+  const all = ctxScores[key] || [];
+  const usable = all.filter((v) => Number.isFinite(v) && v > 0);
+  if (usable.length < 2) return 100;
+  const lo = Math.min(...usable);
+  const hi = Math.max(...usable);
+  if (hi === lo) return 100;
+  const t = (raw - lo) / (hi - lo);
+  return RADAR_FLOOR + (100 - RADAR_FLOOR) * t;
+}
+
+/** 能力的原始测量值（归一化的输入）。 */
+function rawCapability(key, entry) {
   switch (key) {
     case 'prefill': {
-      const ttft = entry.summary.avg_ttft_ms;
-      if (!Number.isFinite(ttft) || ttft <= 0) return null;
-      return clamp(100 - 40 * Math.log10(ttft / 100));
+      const v = entry.summary.avg_ttft_ms;
+      const input = Number(entry.summary.input_tokens);
+      if (!Number.isFinite(v) || v <= 0 || !(input > 0)) return null;
+      return input / (v / 1000);
     }
     case 'decode': {
-      const tps = entry.summary.avg_output_speed_tps;
-      if (!Number.isFinite(tps) || tps <= 0) return null;
-      return clamp(50 + 50 * Math.log10(tps / 10));
+      const v = entry.summary.avg_output_speed_tps;
+      return Number.isFinite(v) && v > 0 ? v : null;
     }
     case 'throughput': {
-      const tps = entry.summary.avg_tps;
-      if (!Number.isFinite(tps) || tps <= 0) return null;
-      return clamp(50 + 50 * Math.log10(tps / 10));
+      const v = entry.summary.avg_tps;
+      return Number.isFinite(v) && v > 0 ? v : null;
     }
     case 'success': {
-      const rate = entry.summary.success_rate;
-      return Number.isFinite(rate) ? clamp(rate) : null;
+      const v = entry.summary.success_rate;
+      return Number.isFinite(v) ? v : null;
     }
     case 'concurrency': {
       const level = stableConcurrency(entry);
-      if (!level) return null;
-      const ceiling = concurrencyCeiling();
-      if (!ceiling) return null;
-      return clamp((100 * Math.log2(level)) / Math.log2(ceiling));
+      return level || null;
     }
     default:
       return null;
   }
 }
 
-/** 归一化分母：当天数据里出现过的最高并发级别（跨模型固定，保证分数可比）。 */
+/** 归一化分母：当天数据里出现过的最高并发级别（跨模型固定）。 */
 function concurrencyCeiling() {
   let ceiling = 0;
   entries.forEach((entry) => {
@@ -182,6 +227,18 @@ function concurrencyCeiling() {
   });
   return ceiling;
 }
+
+/** 收集所选模型各能力的原始值，供相对归一使用。 */
+function collectRawScores() {
+  const out = {};
+  CAPABILITIES.forEach((cap) => {
+    out[cap.key] = entries
+      .map((entry) => rawCapability(cap.key, entry))
+      .filter((v) => v !== null);
+  });
+  return out;
+}
+
 
 let selection = [];
 let entries = [];
@@ -368,10 +425,11 @@ function concurrencyTable() {
 
 function radarData() {
   const labels = CAPABILITIES.map((capability) => capability.label);
+  const raw = collectRawScores();
   const series = entries.map((entry) => ({
     label: entry.model,
     data: CAPABILITIES.map((capability) => {
-      const score = capabilityScore(capability.key, entry);
+      const score = capabilityScore(capability.key, entry, raw);
       return score === null ? 0 : Math.round(score * 10) / 10;
     }),
   }));
@@ -414,7 +472,7 @@ function capabilityTable() {
       label: entry.model,
       sortable: false,
       render: (row) => {
-        const score = capabilityScore(row.key, entry);
+        const score = capabilityScore(row.key, entry); // 绝对分
         const rawValue = row.raw(entry);
         const rawText = row.rawText(rawValue);
         return html`<span class="cell-model" style="justify-content:flex-end;gap:6px">
@@ -556,7 +614,7 @@ function resultsBody(ctx) {
       ${chartCard({
         id: 'compare-radar',
         title: '能力雷达',
-        subtitle: 'Prefill / Decode / 并发承载 / 综合吞吐 / 成功率 · 0–100 分制，坐标按本次数据自动缩放以显出差距',
+        subtitle: 'Prefill / Decode / 并发承载 / 综合吞吐 / 成功率 · 所选模型间相对归一（最好 100 / 最差 20），绝对分见下表',
         ariaLabel: '所选模型五项能力得分雷达图',
         filename: `compare-radar-${currentDate}.png`,
       })}
@@ -567,8 +625,8 @@ function resultsBody(ctx) {
         <div class="card__titles">
           <h2 class="card__title">能力评分与算法</h2>
           <p class="card__sub">
-            左侧为该模型在 0–100 分制下的**绝对得分**（固定锚点换算，跨对比组合可比）；右侧灰字为原始测量值。
-            雷达图坐标按本次数据缩放，请以本表分数为准。
+            本表为**绝对分**：固定锚点换算，任何对比组合下都可比，但多个模型同源时容易一起撞顶。
+            雷达图改用「所选模型间相对归一」（最好 100 / 最差 20），以显出差距——判断强弱看雷达，看绝对水平看此表。
           </p>
         </div>
       </div>
